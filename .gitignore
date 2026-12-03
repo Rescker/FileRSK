@@ -1,0 +1,69 @@
+# ─── Rust ────────────────────────────────────────────────────────────────────
+/target/
+**/*.rs.bk
+*.pdb
+*.profraw
+*.profdata
+perf.data*
+/flamegraph.svg
+criterion/
+
+# ─── Cargo / build caches ────────────────────────────────────────────────────
+.cargo/registry/
+.cargo/git/
+# .cargo/config.toml é versionado (config do projeto)
+
+# ─── Runtime do FileRSK (dados locais) ───────────────────────────────────────
+*.db
+*.db-wal
+*.db-shm
+*.log
+*.part
+filersk.log*
+logs/
+queue.db*
+known_hosts
+
+# ─── Segredos / ambiente ─────────────────────────────────────────────────────
+.env
+.env.*
+!.env.example
+*.pem
+*.pfx
+*.p12
+*.key
+!tests/fixtures/**/*.pem
+secrets/
+
+# ─── Editores ────────────────────────────────────────────────────────────────
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
+.idea/
+*.swp
+*.swo
+*~
+.vim/
+
+# ─── Windows / SO ────────────────────────────────────────────────────────────
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+.DS_Store
+
+# ─── Instaladores / artefatos de release ─────────────────────────────────────
+/dist/
+/release/
+*.msi
+*.msix
+*.exe
+!tests/fixtures/**/*.exe
+*.zip
+!tests/fixtures/**/*.zip
+
+# ─── Cobertura / ferramentas ─────────────────────────────────────────────────
+/coverage/
+lcov.info
+tarpaulin-report.*
+/.nextest/

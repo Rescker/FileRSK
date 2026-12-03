@@ -1,0 +1,66 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/domain",
+    "crates/protocol",
+    "crates/store",
+    "crates/engine",
+    "crates/app",
+    "crates/ui",
+    "crates/filersk",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+authors = ["Joaquim Mendes"]
+repository = "https://github.com/Rescker/FileRSK"
+
+[workspace.dependencies]
+filersk-domain = { path = "crates/domain" }
+filersk-protocol = { path = "crates/protocol" }
+filersk-store = { path = "crates/store" }
+filersk-engine = { path = "crates/engine" }
+filersk-app = { path = "crates/app" }
+filersk-ui = { path = "crates/ui" }
+
+thiserror = "2"
+uuid = { version = "1", features = ["v7", "serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tracing = "0.1"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+
+[profile.bench]
+inherits = "release"
+panic = "unwind"
+debug = true
