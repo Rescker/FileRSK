@@ -23,6 +23,15 @@ fn main() -> eframe::Result {
         Ok(lock) => lock,
         Err(error) => {
             tracing::warn!(%error, "outra instância em execução");
+            // Sem console (`windows_subsystem`), um erro silencioso parece "o exe não abre".
+            rfd::MessageDialog::new()
+                .set_level(rfd::MessageLevel::Warning)
+                .set_title("FileRSK")
+                .set_description(
+                    "O FileRSK já está aberto.\n\nSe não houver janela visível, encerre \
+                     o processo filersk.exe no Gerenciador de Tarefas e tente novamente.",
+                )
+                .show();
             return Ok(());
         }
     };
@@ -84,19 +93,29 @@ fn init_logging(paths: &AppPaths) -> Option<tracing_appender::non_blocking::Work
     Some(guard)
 }
 
-/// Garante instância única criando um arquivo de lock no diretório de dados.
+/// Garante instância única com um lock de SO.
+///
+/// Abre o arquivo com `share_mode(0)` (FILE_SHARE_NONE): se outro processo o mantém aberto, a
+/// abertura falha com `ERROR_SHARING_VIOLATION`. Como o Windows libera o handle quando o
+/// processo morre, um encerramento abrupto **não** deixa lock órfão — ao contrário de
+/// `create_new`, que quebrava o app após um `taskkill /F`.
 fn acquire_lock(data_dir: &std::path::Path) -> std::io::Result<LockFile> {
+    use std::os::windows::fs::OpenOptionsExt;
+
     std::fs::create_dir_all(data_dir)?;
     let path: PathBuf = data_dir.join("filersk.lock");
     let file = std::fs::OpenOptions::new()
         .write(true)
-        .create_new(true)
+        .create(true)
+        .truncate(false)
+        .share_mode(0)
         .open(&path)?;
     Ok(LockFile { path, _file: file })
 }
 
 struct LockFile {
     path: PathBuf,
+    /// Mantém o handle aberto enquanto a aplicação vive; é o que sustenta o lock.
     _file: std::fs::File,
 }
 

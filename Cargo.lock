@@ -986,6 +986,7 @@ dependencies = [
  "eframe",
  "filersk-app",
  "filersk-ui",
+ "rfd",
  "tracing",
  "tracing-appender",
  "tracing-subscriber",

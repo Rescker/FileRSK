@@ -17,6 +17,7 @@ path = "src/main.rs"
 filersk-app.workspace = true
 filersk-ui.workspace = true
 eframe.workspace = true
+rfd.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 tracing-appender.workspace = true
