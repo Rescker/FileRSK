@@ -1,0 +1,21 @@
+#!/bin/sh
+# Valida a mensagem de commit com commitlint (pt-BR, < 100 caracteres).
+# Ativado por: git config core.hooksPath .githooks
+#
+# Chama o CLI via `node` em vez de `npx`: no Windows, `npx` não está no PATH do
+# shell usado pelo Git e o hook falhava com "commitlint não é reconhecido".
+
+msg_file="$1"
+
+if ! command -v node >/dev/null 2>&1; then
+  echo "commitlint: node não encontrado; pulando validação." >&2
+  exit 0
+fi
+
+cli="node_modules/@commitlint/cli/cli.js"
+if [ ! -f "$cli" ]; then
+  echo "commitlint: dependências ausentes. Rode 'npm install' na raiz." >&2
+  exit 1
+fi
+
+exec node "$cli" --edit "$msg_file"

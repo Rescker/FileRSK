@@ -1,0 +1,25 @@
+[package]
+name = "filersk-engine"
+description = "Motor de transferências do FileRSK: scheduler, sessões e workers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+filersk-domain.workspace = true
+filersk-protocol.workspace = true
+filersk-store.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+parking_lot = "0.12"
+
+[dev-dependencies]
+filersk-protocol.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }

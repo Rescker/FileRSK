@@ -30,16 +30,29 @@ a arquitetura deve permitir adicioná-lo sem reescrever o core.
 
 ## 2. Estado atual do repositório
 
-- **Greenfield**: sem `Cargo.toml`, sem código, sem CI. Não presuma arquivos existentes; verifique.
-- **Toolchain Rust não instalada** na máquina de desenvolvimento em 2026-12-03 (`cargo`/`rustc`
-  ausentes do PATH). Antes de rodar qualquer verificação:
-  ```powershell
-  winget install Rustlang.Rustup
-  rustup toolchain install   # lê rust-toolchain.toml
-  rustup component add rustfmt clippy llvm-tools
-  ```
-- Versões de crates citadas nos documentos são **referência de dez/2026**. Antes de pinar,
-  confirme no crates.io/docs.rs; registre a mudança em `docs/ARCHITECTURE.md` se for estrutural.
+Workspace funcional com 7 crates (`domain`, `protocol`, `store`, `engine`, `app`, `ui`, `filersk`),
+buildando e testando no alvo **`x86_64-pc-windows-gnu`**. Versões realmente resolvidas em
+2026-12-03 (ver `Cargo.lock`):
+
+| Crate | Versão | Observação |
+|---|---|---|
+| `suppaftp` | 13.1.0 | feature `tokio-rustls-ring` + `deprecated` (FTPS implícito) |
+| `rustls` / `rustls-platform-verifier` | 0.23.48 / 0.7.1 | `ring`, sem OpenSSL |
+| `egui` / `eframe` / `egui_extras` | 0.38.0 | API `egui::Panel::top/bottom`; `App::ui(&mut Ui, ..)` |
+| `tokio` / `tokio-util` | 1.54.1 / 0.7.20 | `TaskTracker`, `CancellationToken` |
+| `rusqlite` | 0.43.0 | `bundled` (exige `gcc`/`ar` no PATH) |
+| `keyring` | 3.6.3 | feature `windows-native` |
+| `rfd` / `natord` | 0.18.0 / 1.0.9 | diálogos nativos, ordenação natural |
+
+**Toolchain local (Windows):** `stable-x86_64-pc-windows-gnu` + MinGW-w64 (WinLibs UCRT) em
+`%LOCALAPPDATA%\Microsoft\WinGet\Packages\BrechtSanders.WinLibs.POSIX.UCRT_*\mingw64\bin`.
+O alvo MSVC exigiria Visual Studio Build Tools com privilégio de administrador. Se a máquina tiver
+MSVC, basta trocar o canal em `rust-toolchain.toml`; o código não depende do alvo.
+
+`rusqlite` com `bundled` compila SQLite via `cc`, então `gcc.exe` e `ar.exe` precisam estar no
+PATH — em shell bash use separador `;` no PATH do Windows, não `:`.
+
+Versões citadas em `docs/ARCHITECTURE.md` são referência; o `Cargo.lock` é a verdade.
 
 ---
 
@@ -49,12 +62,25 @@ O CI **não inventa comandos**: ele chama as receitas do `justfile`.
 
 ```bash
 just fmt      # cargo fmt --all -- --check
-just lint     # cargo clippy --workspace --all-targets --all-features -- -D warnings
-just test     # cargo nextest run --workspace --all-features --profile ci
-just doc      # cargo test --workspace --doc   (nextest não roda doctests)
+just lint     # cargo clippy --workspace --all-targets -- -D warnings
+just test     # cargo test --workspace
+just doc      # cargo test --workspace --doc
 just deny     # cargo deny check
-just ci       # fmt + lint + test + doc + deny + hygiene
+just commits  # commitlint dos commits desde origin/main
+just ci       # fmt + lint + test + deny
 ```
+
+Commits seguem Conventional Commits **com escopo obrigatório e mensagem em pt-BR**:
+
+```
+feat(fila): adiciona retomada de upload
+fix(protocolo): trata LIST sem ano em arquivos recentes
+```
+
+Regras aplicadas por `commitlint.config.mjs` (hook em `.githooks/commit-msg`, ative com
+`just hooks`): cabeçalho < 100 caracteres, descrição em minúsculas, sem ponto final, escopo
+presente. Tipos permitidos: `feat`, `fix`, `perf`, `refactor`, `test`, `docs`, `build`, `ci`,
+`chore`, `style`, `revert`.
 
 Regras:
 
@@ -213,6 +239,10 @@ unimplemented = "deny"
   toda ação de menu tem atalho documentado em `docs/ARCHITECTURE.md`.
 - Tema claro/escuro seguindo o SO; tipografia Segoe UI Variable (fallback Inter embutida);
   ícones Lucide (ISC) ou Phosphor (MIT); sem gradientes, sombras pesadas ou animações longas.
+- Identidade visual: `id.visual/` guarda os originais; `assets/` guarda os derivados embutidos
+  (`icon.ico`, `icon-256.rgba`, `logo-512x256.rgba`). Nunca carregue ícone de disco em runtime:
+  use `crates/ui/src/assets.rs` (`include_bytes!`). Trocar o logo exige regenerar `assets/`
+  (script no `README.md`) e manter os testes de tamanho do módulo `assets` verdes.
 
 ---
 
@@ -268,8 +298,8 @@ Regras:
 
 ## 10. Git e revisão
 
-- Commits convencionais em inglês, imperativo, ≤ 72 chars:
-  `feat:`, `fix:`, `refactor:`, `perf:`, `test:`, `docs:`, `chore:`.
+- Commits convencionais com escopo e mensagem em **pt-BR**, imperativo, < 100 chars:
+  `feat(fila): adiciona retomada de upload`, `fix(ui): corrige seleção com Shift`.
 - Um commit = uma mudança lógica. Sem misturar reformatação com comportamento.
 - Nunca commitar: `target/`, `*.part`, banco local, logs, credenciais, `.env`.
 - PR descreve: problema, decisão, trade-off, comandos de verificação e resultado.

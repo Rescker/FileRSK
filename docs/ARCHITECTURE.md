@@ -45,25 +45,32 @@ Versões são **referência de dez/2026**; confirme no crates.io antes de pinar 
 
 | Camada | Escolha | Versão ref. | Motivo | Alternativas rejeitadas |
 |---|---|---|---|---|
-| UI | `egui` + `eframe` + `egui_extras` | 0.38 | tabela virtualizada e DnD nativos, binário ~10 MiB, sem WebView | iced (tabela manual), Slint (licença/DSL), Tauri (WebView, ~480 MB pico) |
-| Runtime | `tokio` multi-thread | 1.54 | IO async maduro, cancelamento, timers | async-std (menos ecossistema), threads puras (cancelamento difícil) |
-| FTP/FTPS | `suppaftp` (`tokio-rustls-ring`) | 13.1 | único cliente FTP mantido; MLSD/REST/EPSV/FTPS | `ftp`/`async-ftp`/`ftp-client` (abandonados) |
-| TLS | `rustls` + `rustls-platform-verifier` | 0.23 / 0.7 | session reuse (exigido por vsftpd), store do Windows, sem OpenSSL | native-tls (sem reuse), OpenSSL (DLL/FFI) |
-| Fila | `rusqlite` (`bundled`) + WAL | 0.37 | escrita sequencial, writer único, sem camada async | `sqlx` (overhead async desnecessário) |
-| Credenciais | `keyring-core` + `windows-native-keyring-store` | 1.1 | Credential Manager nativo, sem stores de outras plataformas | `keyring` all-in-one (puxa DBus/regex) |
+| UI | `egui` + `eframe` + `egui_extras` | 0.38.0 | tabela virtualizada e DnD nativos, binário ~10 MiB, sem WebView | iced (tabela manual), Slint (licença/DSL), Tauri (WebView, ~480 MB pico) |
+| Runtime | `tokio` multi-thread | 1.54.1 | IO async maduro, cancelamento, timers | async-std (menos ecossistema), threads puras (cancelamento difícil) |
+| FTP/FTPS | `suppaftp` (`tokio-rustls-ring` + `deprecated`) | 13.1.0 | único cliente FTP mantido; MLSD/REST/EPSV/FTPS | `ftp`/`async-ftp`/`ftp-client` (abandonados) |
+| TLS | `rustls` + `rustls-platform-verifier` | 0.23.48 / 0.7.1 | session reuse (exigido por vsftpd), store do Windows, sem OpenSSL | native-tls (sem reuse), OpenSSL (DLL/FFI) |
+| Fila | `rusqlite` (`bundled`) + WAL | 0.43.0 | escrita sequencial, writer único, sem camada async | `sqlx` (overhead async desnecessário) |
+| Credenciais | `keyring` (`windows-native`) | 3.6.3 | Credential Manager nativo; a API all-in-one com feature restrita não arrasta stores de Linux | `keyring-core` + store separado (mais peças para o mesmo resultado) |
 | Segredos em RAM | `secrecy` + `zeroize` | 0.10 / 1.9 | `Debug` redigido, wipe no drop | `String` pura |
 | Erros | `thiserror` (lib) + `anyhow` (bin) | 2 / 1 | erro tipado no domínio, contexto na borda | `anyhow` em tudo |
 | Log | `tracing` + `tracing-subscriber` + `tracing-appender` | 0.1 / 0.3 | spans estruturados, rotação | `log` + `env_logger` |
-| Dialogs | `rfd` | 0.18 | nativo Windows | dialog customizado |
+| Dialogs | `rfd` | 0.18.0 | nativo Windows | dialog customizado |
 | DnD saída | `drag` | 2.1 | OLE no Windows | sem suporte |
 | Ícones de arquivo | `file_icon_provider` | 1 | ícone nativo via shell | mapa fixo por extensão |
 | Ordenação | `natord` | 1.0 | ordem natural (`file2` < `file10`) | `str::cmp` |
-| Testes FTP | `libunftp` + `unftp-sbe-fs` | 0.25 / 0.4 | servidor local real (dev-dependency) | mock de socket frágil |
+| Testes FTP | fixtures de listagem + `libunftp` (v1) | — | parser testado sem rede; servidor local entra nos testes de integração | mock de socket frágil |
 
 **Regra de dependência:** nenhuma crate de UI é dependência de `domain`/`protocol`/`engine`/`store`.
 `cargo deny check` barra `openssl` e licenças fora da allowlist.
 
 ---
+
+### 2.1 Alvo de compilação
+
+O workspace compila em **`x86_64-pc-windows-gnu`** com MinGW-w64 (WinLibs UCRT), sem Visual
+Studio Build Tools e sem privilégio de administrador. `rusqlite` com `bundled` compila SQLite via
+`cc`, portanto `gcc.exe` e `ar.exe` precisam estar no PATH. O código não tem dependência de alvo;
+trocar para `x86_64-pc-windows-msvc` é só mudar `rust-toolchain.toml` (e ter o toolchain MSVC).
 
 ## 3. Workspace
 
@@ -179,6 +186,10 @@ pub enum Event {
     AppError(AppError),
 }
 ```
+
+Implementação atual: `mpsc::unbounded_channel` para comandos (UI nunca bloqueia), `mpsc(1024)`
+para eventos do engine e `std::sync::mpsc` para o núcleo → UI. Migrar para `mpsc(1024)` +
+`try_send` com descarte de progresso é refinamento de v1, quando houver carga real.
 
 - `mpsc::channel<Command>(1024)`: UI → core; se cheio, a UI aguarda sem travar a pintura.
 - `broadcast::channel<Event>(1024)`: eventos discretos; consumidor atrasado recebe `Lagged` e relê snapshot.
@@ -709,48 +720,79 @@ Template:
 | ADR-008 | Virtualização obrigatória de tabelas | aceito |
 | ADR-009 | `panic = "abort"` + proibição de unwrap | aceito |
 | ADR-010 | Pin de versões e revisão trimestral | aceito |
+| ADR-011 | Alvo `x86_64-pc-windows-gnu` (MinGW) no desenvolvimento | aceito |
+| ADR-012 | Commits em pt-BR com escopo obrigatório (commitlint) | aceito |
+| ADR-013 | `keyring` 3.6 com feature `windows-native` em vez de `keyring-core` | aceito |
 
 ---
 
+### ADR-011 — Alvo GNU no desenvolvimento
+- **Status:** aceito (2026-12-03)
+- **Contexto:** a máquina de desenvolvimento não tem Visual Studio Build Tools nem admin para
+  instalar o workload C++; o alvo MSVC falha no link (`link.exe` do Git Bash é interceptado).
+- **Decisão:** fixar `stable-x86_64-pc-windows-gnu` em `rust-toolchain.toml` e usar MinGW-w64
+  (WinLibs UCRT) para `cc`/`ar`.
+- **Consequências:** build e testes funcionam sem admin; binário depende de
+  `libgcc_s_seh-1.dll`/`libwinpthread-1.dll` (podem ser linkados estaticamente no release) e o
+  alvo não é o mesmo do CI (`windows-latest` usa MSVC). Nenhum código é específico de alvo.
+- **Alternativas:** MSVC (bloqueado por permissões), instalar VS Build Tools manualmente (fora do
+  escopo da sessão).
+
+### ADR-012 — Commits em português com escopo
+- **Status:** aceito (2026-12-03)
+- **Contexto:** o time escreve em pt-BR; histórico em inglês cria atrito.
+- **Decisão:** Conventional Commits com `tipo(escopo): mensagem` em pt-BR, cabeçalho < 100
+  caracteres, validado por `commitlint` + hook `commit-msg`.
+- **Consequências:** `just commits` e o hook exigem `npm install`; mensagens de merge e reverts
+  manuais precisam respeitar o formato.
+- **Alternativas:** conventional commits em inglês (rejeitado), sem validação (rejeitado).
+
+### ADR-013 — `keyring` com feature `windows-native`
+- **Status:** aceito (2026-12-03)
+- **Contexto:** `keyring-core` + `windows-native-keyring-store` exige duas dependências e
+  inicialização explícita do store; `keyring` 3.6 com `windows-native` usa o Credential Manager
+  diretamente.
+- **Decisão:** `keyring = { version = "3.6", features = ["windows-native"] }`.
+- **Consequências:** API simples (`Entry::new`/`set_password`/`get_password`); ao portar para
+  Linux/macOS será necessário trocar a feature, não o código.
+- **Alternativas:** `keyring-core` (mais peças), senha em arquivo (rejeitado).
+
 ## 18. Apêndice — `Cargo.toml` de referência
+
+Versões efetivamente resolvidas em 2026-12-03. O `Cargo.lock` é a fonte de verdade; este bloco
+existe para justificar escolhas, não para ser copiado cegamente.
 
 ```toml
 [workspace]
 resolver = "3"
-members = ["crates/*"]
+members = ["crates/domain", "crates/protocol", "crates/store", "crates/engine", "crates/app", "crates/ui", "crates/filersk"]
 
 [workspace.package]
+version = "0.1.0"
 edition = "2024"
-rust-version = "1.89"          # suppaftp 13 / russh 0.65; confirmar no release
+rust-version = "1.85"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
 tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "net", "io-util", "fs", "sync", "time", "signal"] }
-tokio-util = { version = "0.7.20", features = ["rt"] }
-suppaftp = { version = "~13.1", default-features = false, features = ["tokio-rustls-ring"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
+suppaftp = { version = "13.1", default-features = false, features = ["tokio-rustls-ring"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 rustls-platform-verifier = "0.7"
-rusqlite = { version = "0.37", features = ["bundled"] }   # confirmar versão atual
-keyring-core = "1.1"
-windows-native-keyring-store = { version = "1.1", default-features = false }
-secrecy = "0.10"
-zeroize = { version = "1.9", features = ["derive"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
+keyring = { version = "3.6", features = ["windows-native"] }
 thiserror = "2"
-anyhow = "1"
+uuid = { version = "1.29", features = ["v7", "v4"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 tracing-appender = "0.2"
-serde = { version = "1", features = ["derive"] }
-uuid = { version = "1", features = ["v7", "serde"] }
-eframe = "0.38"
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts"] }
 egui = "0.38"
-egui_extras = { version = "0.38", features = ["svg"] }
+egui_extras = "0.38"
 rfd = "0.18"
-tray-icon = "0.28"
-drag = "2.1"
 natord = "1.0"
-file_icon_provider = "1"
-dunce = "1.0"
+parking_lot = "0.12"
 
 [profile.release]
 opt-level = "s"
@@ -760,10 +802,18 @@ panic = "abort"
 strip = "symbols"
 ```
 
-> Ao criar o workspace de verdade, rode `cargo add`/`cargo update`, confirme cada versão e registre
-> qualquer desvio aqui. `cargo deny check` e `cargo machete` são obrigatórios no CI.
+Notas de API que custaram tempo e não devem ser redescobertas:
 
----
+- `suppaftp` 13 expõe `AsyncFtpStream` e `AsyncRustlsFtpStream`, ambos `ImplAsyncFtpStream<T>`.
+  Operações são genéricas em `T: TokioTlsStream`, então FTP e FTPS compartilham a mesma função.
+- `FileType` vive em `suppaftp::types`, não na raiz.
+- FTPS implícito só existe com a feature `deprecated` (`connect_secure_implicit`).
+- `TransferStream::finish()` é obrigatório: o drop assíncrono não envia `close_notify`.
+- `egui` 0.38 substituiu `TopBottomPanel`/`SidePanel` por `egui::Panel::top/bottom/left/right`, e
+  `eframe::App` passou a exigir `fn ui(&mut self, ui: &mut Ui, frame: &mut Frame)`.
+- `Context::style_mut` virou `all_styles_mut` / `style_mut_of(theme, ..)`.
+- `rustls-platform-verifier` 0.7 usa `BuilderVerifierExt::with_platform_verifier()`, não um
+  `Builder` público.
 
 ## 19. Referências
 

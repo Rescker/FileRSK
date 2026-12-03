@@ -1,0 +1,22 @@
+[package]
+name = "filersk-app"
+description = "Núcleo de aplicação do FileRSK: comandos, eventos e ciclo de vida"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+filersk-domain.workspace = true
+filersk-protocol.workspace = true
+filersk-store.workspace = true
+filersk-engine.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+keyring.workspace = true
+uuid.workspace = true

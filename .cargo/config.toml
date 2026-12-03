@@ -1,0 +1,3 @@
+[build]
+# Avisos do próprio workspace viram erro; dependências de terceiros não são afetadas.
+warnings = "deny"

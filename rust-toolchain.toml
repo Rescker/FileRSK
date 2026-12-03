@@ -1,4 +1,6 @@
+# Alvo GNU: não exige Visual Studio Build Tools nem privilégio de administrador.
+# Se a máquina tiver MSVC instalado, troque para "stable-x86_64-pc-windows-msvc".
 [toolchain]
-channel = "stable"
+channel = "stable-x86_64-pc-windows-gnu"
 components = ["rustfmt", "clippy"]
 profile = "minimal"

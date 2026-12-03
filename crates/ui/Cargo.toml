@@ -1,0 +1,20 @@
+[package]
+name = "filersk-ui"
+description = "Interface egui do FileRSK: painel duplo, fila e log"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+filersk-app.workspace = true
+filersk-domain.workspace = true
+eframe.workspace = true
+egui.workspace = true
+egui_extras.workspace = true
+rfd.workspace = true
+natord.workspace = true
+tracing.workspace = true

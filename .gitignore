@@ -8,6 +8,10 @@ perf.data*
 /flamegraph.svg
 criterion/
 
+# ─── Node (commitlint) ──────────────────────────────────────────────────────
+node_modules/
+package-lock.json
+
 # ─── Cargo / build caches ────────────────────────────────────────────────────
 .cargo/registry/
 .cargo/git/
