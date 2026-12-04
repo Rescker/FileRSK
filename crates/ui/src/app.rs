@@ -1250,7 +1250,7 @@ impl FileRskApp {
                         .color(theme.fg_muted()),
                     );
                     if selected > 0 {
-                        widgets::badge(ui, theme.accent(), &selection_label(selected));
+                        widgets::badge(ui, theme.accent(), &selection_label(self.lang, selected));
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if widgets::icon_button(
@@ -1261,7 +1261,7 @@ impl FileRskApp {
                             } else {
                                 crate::icons::CARET_RIGHT
                             },
-                            "Mostrar/ocultar fila",
+                            tr(self.lang, "Mostrar/ocultar fila", "Show/hide queue"),
                         )
                         .clicked()
                         {
@@ -1289,6 +1289,7 @@ impl FileRskApp {
     )]
     fn draw_queue(&mut self, ui: &mut egui::Ui) {
         let theme = self.theme;
+        let lang = self.lang;
         // `resizable` + `set_min_size`: o `Panel` persiste o retângulo do conteúdo; sem
         // preencher a área, a fila vazia encolhia de volta ao mínimo após o arrasto.
         // O teto deixa sempre espaço para o painel duplo e a barra de status.
@@ -1307,20 +1308,25 @@ impl FileRskApp {
             .show(ui, |ui| {
                 ui.set_min_size(ui.available_size());
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Fila").strong());
+                    ui.label(RichText::new(tr(lang, "Fila", "Queue")).strong());
                     if !self.queue.is_empty() {
                         widgets::badge(ui, theme.accent(), &self.queue.len().to_string());
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if widgets::ghost_button(ui, "Limpar concluídos").clicked() {
+                        if widgets::ghost_button(
+                            ui,
+                            tr(lang, "Limpar concluídos", "Clear completed"),
+                        )
+                        .clicked()
+                        {
                             self.handle.send(Command::ClearFinished);
                         }
                         if widgets::ghost_button(
                             ui,
                             if self.queue_running {
-                                "Pausar"
+                                tr(lang, "Pausar", "Pause")
                             } else {
-                                "Retomar"
+                                tr(lang, "Retomar", "Resume")
                             },
                         )
                         .clicked()
@@ -1330,9 +1336,13 @@ impl FileRskApp {
                                 .send(Command::SetQueueRunning(self.queue_running));
                         }
                         ui.label(
-                            RichText::new(format!("{} conexões", self.max_concurrent))
-                                .size(11.0)
-                                .color(theme.fg_muted()),
+                            RichText::new(format!(
+                                "{} {}",
+                                self.max_concurrent,
+                                tr(lang, "conexões", "connections")
+                            ))
+                            .size(11.0)
+                            .color(theme.fg_muted()),
                         );
                     });
                 });
@@ -1340,9 +1350,13 @@ impl FileRskApp {
 
                 if self.queue.is_empty() {
                     ui.label(
-                        RichText::new("Nenhuma transferência na fila")
-                            .size(11.5)
-                            .color(theme.fg_dim()),
+                        RichText::new(tr(
+                            lang,
+                            "Nenhuma transferência na fila",
+                            "No transfers in queue",
+                        ))
+                        .size(11.5)
+                        .color(theme.fg_dim()),
                     );
                     return;
                 }
@@ -1371,7 +1385,7 @@ impl FileRskApp {
                     .header(Theme::HEADER_HEIGHT, |mut header| {
                         header.col(|ui| {
                             ui.label(
-                                RichText::new("Arquivo")
+                                RichText::new(tr(lang, "Arquivo", "File"))
                                     .size(10.5)
                                     .strong()
                                     .color(theme.fg_muted()),
@@ -1379,7 +1393,7 @@ impl FileRskApp {
                         });
                         header.col(|ui| {
                             ui.label(
-                                RichText::new("Ação")
+                                RichText::new(tr(lang, "Ação", "Action"))
                                     .size(10.5)
                                     .strong()
                                     .color(theme.fg_muted()),
@@ -1387,7 +1401,7 @@ impl FileRskApp {
                         });
                         header.col(|ui| {
                             ui.label(
-                                RichText::new("Progresso")
+                                RichText::new(tr(lang, "Progresso", "Progress"))
                                     .size(10.5)
                                     .strong()
                                     .color(theme.fg_muted()),
@@ -1395,7 +1409,7 @@ impl FileRskApp {
                         });
                         header.col(|ui| {
                             ui.label(
-                                RichText::new("Velocidade")
+                                RichText::new(tr(lang, "Velocidade", "Speed"))
                                     .size(10.5)
                                     .strong()
                                     .color(theme.fg_muted()),
@@ -1403,7 +1417,7 @@ impl FileRskApp {
                         });
                         header.col(|ui| {
                             ui.label(
-                                RichText::new("Estado")
+                                RichText::new(tr(lang, "Estado", "Status"))
                                     .size(10.5)
                                     .strong()
                                     .color(theme.fg_muted()),
@@ -1427,7 +1441,7 @@ impl FileRskApp {
                             });
                             row.col(|ui| {
                                 ui.label(
-                                    RichText::new(direction_label(item.direction))
+                                    RichText::new(direction_label(lang, item.direction))
                                         .size(11.0)
                                         .color(theme.fg_muted()),
                                 );
@@ -1465,14 +1479,14 @@ impl FileRskApp {
                                     widgets::badge(
                                         ui,
                                         widgets::state_color(theme, item.state),
-                                        state_label(item.state),
+                                        state_label(lang, item.state),
                                     );
                                     if item.state == TransferState::Running {
                                         if widgets::icon_button(
                                             ui,
                                             theme,
                                             crate::icons::PAUSE,
-                                            "Pausar",
+                                            tr(lang, "Pausar", "Pause"),
                                         )
                                         .clicked()
                                         {
@@ -1482,7 +1496,7 @@ impl FileRskApp {
                                             ui,
                                             theme,
                                             crate::icons::X,
-                                            "Cancelar",
+                                            tr(lang, "Cancelar", "Cancel"),
                                         )
                                         .clicked()
                                         {
@@ -1495,7 +1509,7 @@ impl FileRskApp {
                                         ui,
                                         theme,
                                         crate::icons::PLAY,
-                                        "Retomar",
+                                        tr(lang, "Retomar", "Resume"),
                                     )
                                     .clicked()
                                     {
@@ -1506,7 +1520,7 @@ impl FileRskApp {
                                             ui,
                                             theme,
                                             crate::icons::TRASH,
-                                            "Remover",
+                                            tr(lang, "Remover", "Remove"),
                                         )
                                         .clicked()
                                     {
@@ -2724,7 +2738,7 @@ impl FileRskApp {
                     let count = self.local.model.view().len();
                     let selected = self.local.model.selection_len();
                     ui.label(
-                        RichText::new(items_label(count))
+                        RichText::new(items_label(lang, count))
                             .size(11.0)
                             .color(theme.fg_muted()),
                     );
@@ -3103,7 +3117,7 @@ impl FileRskApp {
                     let count = self.remote.model.view().len();
                     let selected = self.remote.model.selection_len();
                     ui.label(
-                        RichText::new(items_label(count))
+                        RichText::new(items_label(lang, count))
                             .size(11.0)
                             .color(theme.fg_muted()),
                     );
@@ -3829,45 +3843,45 @@ fn protocol_label(protocol: filersk_domain::Protocol) -> &'static str {
     }
 }
 
-fn direction_label(direction: &str) -> &'static str {
+fn direction_label(lang: Lang, direction: &str) -> &'static str {
     if direction == "upload" {
-        "Envio"
+        tr(lang, "Envio", "Upload")
     } else {
         "Download"
     }
 }
 
-fn items_label(count: usize) -> String {
+fn items_label(lang: Lang, count: usize) -> String {
     if count == 1 {
         "1 item".to_owned()
     } else {
-        format!("{count} itens")
+        format!("{count} {}", tr(lang, "itens", "items"))
     }
 }
 
-fn selection_label(count: usize) -> String {
+fn selection_label(lang: Lang, count: usize) -> String {
     if count == 1 {
-        "1 selecionado".to_owned()
+        tr(lang, "1 selecionado", "1 selected").to_owned()
     } else {
-        format!("{count} selecionados")
+        format!("{count} {}", tr(lang, "selecionados", "selected"))
     }
 }
 
-fn state_label(state: TransferState) -> &'static str {
+fn state_label(lang: Lang, state: TransferState) -> &'static str {
     match state {
-        TransferState::Queued => "Na fila",
-        TransferState::WaitingSlot => "Aguardando",
-        TransferState::Checking => "Verificando",
-        TransferState::AwaitingDecision => "Decisão",
-        TransferState::Running => "Transferindo",
-        TransferState::Pausing => "Pausando",
-        TransferState::Paused => "Pausado",
-        TransferState::RetryWait => "Retentando",
-        TransferState::Cancelling => "Cancelando",
-        TransferState::Completed => "Concluído",
-        TransferState::Failed => "Falhou",
-        TransferState::Cancelled => "Cancelado",
-        TransferState::Skipped => "Pulado",
+        TransferState::Queued => tr(lang, "Na fila", "Queued"),
+        TransferState::WaitingSlot => tr(lang, "Aguardando", "Waiting"),
+        TransferState::Checking => tr(lang, "Verificando", "Checking"),
+        TransferState::AwaitingDecision => tr(lang, "Decisão", "Decision"),
+        TransferState::Running => tr(lang, "Transferindo", "Transferring"),
+        TransferState::Pausing => tr(lang, "Pausando", "Pausing"),
+        TransferState::Paused => tr(lang, "Pausado", "Paused"),
+        TransferState::RetryWait => tr(lang, "Retentando", "Retrying"),
+        TransferState::Cancelling => tr(lang, "Cancelando", "Cancelling"),
+        TransferState::Completed => tr(lang, "Concluído", "Completed"),
+        TransferState::Failed => tr(lang, "Falhou", "Failed"),
+        TransferState::Cancelled => tr(lang, "Cancelado", "Cancelled"),
+        TransferState::Skipped => tr(lang, "Pulado", "Skipped"),
     }
 }
 
