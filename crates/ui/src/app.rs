@@ -1855,8 +1855,9 @@ impl FileRskApp {
             .default_pos(ui.ctx().content_rect().center())
             .collapsible(false)
             .resizable(false)
-            .default_width(680.0)
+            .auto_sized()
             .show(ui.ctx(), |ui| {
+                ui.set_width(680.0);
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(tr(
@@ -1896,7 +1897,8 @@ impl FileRskApp {
                     });
                 } else {
                     egui::ScrollArea::vertical()
-                        .max_height(290.0)
+                        .max_height(280.0)
+                        .auto_shrink([false, true])
                         .show(ui, |ui| {
                             for entry in &self.history {
                                 draw_history_row(ui, theme, lang, entry);
@@ -1904,12 +1906,34 @@ impl FileRskApp {
                             }
                         });
                 }
+                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    close_clicked = true;
+                }
+                ui.add_space(10.0);
+                ui.separator();
                 ui.add_space(6.0);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if widgets::outline_button(ui, theme, tr(lang, "Fechar", "Close")).clicked() {
-                        close_clicked = true;
-                    }
-                });
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), 28.0),
+                    Layout::right_to_left(Align::Center),
+                    |ui| {
+                        if widgets::outline_button(ui, theme, tr(lang, "Fechar", "Close")).clicked()
+                        {
+                            close_clicked = true;
+                        }
+                        if !self.history.is_empty() {
+                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                let count = self.history.len();
+                                let label = match lang {
+                                    Lang::PtBr if count == 1 => "1 registro".to_owned(),
+                                    Lang::PtBr => format!("{count} registros"),
+                                    Lang::En if count == 1 => "1 entry".to_owned(),
+                                    Lang::En => format!("{count} entries"),
+                                };
+                                ui.label(RichText::new(label).size(11.0).color(theme.fg_dim()));
+                            });
+                        }
+                    },
+                );
             });
 
         if clear {
