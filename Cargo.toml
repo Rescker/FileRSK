@@ -44,6 +44,7 @@ egui-phosphor = { version = "0.15", default-features = false, features = ["regul
 keyring = { version = "3.6", features = ["windows-native"] }
 natord = "1.0"
 jiff = { version = "1.1", default-features = false, features = ["std", "tz-system"] }
+winresource = "0.1"
 
 [workspace.lints.rust]
 unsafe_code = "deny"
