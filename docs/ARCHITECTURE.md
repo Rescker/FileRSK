@@ -533,10 +533,11 @@ Implementados no MVP atual (funcionam fora de campos de texto):
 | `F2` | renomear item inline | `F5` | atualizar painel ativo |
 | `Del` | excluir item(ns) com confirmação | `Esc` | limpar seleção / cancelar arraste |
 | `Ctrl+A` | selecionar tudo no painel | `Ctrl+S` | salvar site atual |
+| `Ctrl+X` / `Ctrl+V` | recortar e colar itens | `Ctrl+Z` | desfazer mover/renomear |
 | `Ctrl+P` | pausar/retomar fila | `↑` / `↓` | mover cursor |
 | `Shift+↑/↓` | estender seleção | `Home` / `End` | primeiro / último |
 | `PageUp/PageDown` | página acima/abaixo | duplo clique | abrir/transferir |
-| arrastar e soltar | mover entre pastas ou transferir | — | — |
+| arrastar e soltar | mover entre pastas ou transferir | digitar letras | busca rápida na listagem |
 
 Atalhos planejados para o v1 (abas, sincronização) continuam no roadmap;
 nenhum deles deve aparecer na UI antes de existir o comando correspondente.
