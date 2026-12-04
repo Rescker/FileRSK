@@ -898,10 +898,12 @@ fn make_item(
 }
 
 fn row_of(item: &QueueItem) -> QueueRow {
-    let name = Path::new(&item.local_path).file_name().map_or_else(
-        || item.remote_path.clone(),
-        |name| name.to_string_lossy().into_owned(),
-    );
+    let name = item
+        .local_path
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|segment| !segment.is_empty())
+        .map_or_else(|| item.remote_path.clone(), str::to_owned);
     QueueRow {
         id: item.id,
         name,
