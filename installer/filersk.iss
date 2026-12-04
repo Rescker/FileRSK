@@ -43,6 +43,10 @@ Name: "{autodesktop}\FileRSK"; Filename: "{app}\filersk.exe"; Tasks: desktopicon
 [Run]
 Filename: "{app}\filersk.exe"; Description: "{cm:LaunchProgram,FileRSK}"; Flags: nowait postinstall skipifsilent
 
+[INI]
+Filename: "{localappdata}\FileRSK\prefs.ini"; Section: "ui"; Key: "lang"; String: "en"; Languages: english
+Filename: "{localappdata}\FileRSK\prefs.ini"; Section: "ui"; Key: "lang"; String: "pt"; Languages: brazilianportuguese
+
 [Code]
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
