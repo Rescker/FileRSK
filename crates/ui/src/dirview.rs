@@ -268,6 +268,33 @@ impl<E: DirRow> DirModel<E> {
         self.move_cursor(delta, extend);
     }
 
+    /// Seleciona o item cujo nome começa com `query` (case-insensitive).
+    ///
+    /// Com `cycle = true`, avança para o próximo item que casa a partir do cursor atual.
+    pub fn type_ahead_match(&mut self, query: &str, cycle: bool) -> Option<usize> {
+        let len = self.view.len();
+        if len == 0 || query.is_empty() {
+            return None;
+        }
+        let needle = query.to_lowercase();
+        let start = if cycle {
+            self.cursor_position().map_or(0, |pos| (pos + 1) % len)
+        } else {
+            0
+        };
+        for offset in 0..len {
+            let view_idx = (start + offset) % len;
+            let Some((_, entry)) = self.row(view_idx) else {
+                continue;
+            };
+            if entry.name().to_lowercase().starts_with(&needle) {
+                self.select_only(view_idx);
+                return Some(view_idx);
+            }
+        }
+        None
+    }
+
     fn cursor_position(&self) -> Option<usize> {
         self.cursor
             .and_then(|index| self.positions.get(index as usize).copied())
@@ -523,6 +550,29 @@ mod tests {
             Some("arquivo2.txt")
         );
     }
+
+    #[test]
+    fn type_ahead_matches_prefix_and_cycles() {
+        let mut model = model();
+        // Visão: pasta(0), arquivo2.txt(1), arquivo10.txt(2)
+        assert_eq!(model.type_ahead_match("a", false), Some(1));
+        assert_eq!(
+            model.iter_selected().next().map(DirRow::name),
+            Some("arquivo2.txt")
+        );
+        // Pressionar "a" novamente cicla para o próximo item com "a"
+        assert_eq!(model.type_ahead_match("a", true), Some(2));
+        assert_eq!(
+            model.iter_selected().next().map(DirRow::name),
+            Some("arquivo10.txt")
+        );
+        // Prefixo mais específico
+        assert_eq!(model.type_ahead_match("P", false), Some(0));
+        assert_eq!(
+            model.iter_selected().next().map(DirRow::name),
+            Some("pasta")
+        );
+    }
 }
 
 /// Estado da renomeação inline diretamente na linha da tabela.
@@ -533,11 +583,26 @@ pub struct InlineRename {
     pub focus_pending: bool,
 }
 
+/// Estado da criação inline de nova pasta diretamente no topo da tabela.
+#[derive(Clone, Debug)]
+pub struct InlineCreateDir {
+    pub text: String,
+    pub focus_pending: bool,
+}
+
+/// Edição inline ativa na tabela.
+pub enum TableEdit<'a> {
+    Rename(&'a mut InlineRename),
+    CreateDir(&'a mut InlineCreateDir),
+}
+
 /// Ação disparada por um menu de contexto da tabela.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum TableCommand {
     Open,
     Transfer,
+    Cut,
+    Paste,
     Rename,
     Delete,
     CreateDir,
@@ -545,6 +610,16 @@ pub enum TableCommand {
     CopyName,
     SelectAll,
     Refresh,
+}
+
+/// Opções por frame para renderização da tabela.
+pub struct TableContext<'a> {
+    pub transfer_label: &'a str,
+    pub drag_active: bool,
+    pub inline_edit: Option<TableEdit<'a>>,
+    pub scroll_to_row: Option<usize>,
+    pub cut_names: Option<&'a BTreeSet<String>>,
+    pub can_paste: bool,
 }
 
 /// Evento produzido pela tabela em um frame.
@@ -563,6 +638,8 @@ pub enum TableEvent {
     },
     RenameCommit,
     RenameCancel,
+    CreateDirCommit,
+    CreateDirCancel,
     Sort(SortKey),
     Command {
         view: usize,
@@ -583,23 +660,20 @@ pub struct TableOutput {
 /// `TableRow::set_selected`. Retorna no máximo um evento por frame.
 #[expect(
     clippy::too_many_lines,
-    clippy::too_many_arguments,
-    reason = "cabeçalho, linhas virtualizadas, renomeação inline e menu de contexto no mesmo fluxo"
+    reason = "cabeçalho, linhas virtualizadas, edição inline e menu de contexto no mesmo fluxo"
 )]
 pub fn draw_table<E: DirRow>(
     ui: &mut egui::Ui,
     theme: crate::theme::Theme,
     id_salt: &str,
     model: &DirModel<E>,
-    transfer_label: &str,
     height: f32,
-    drag_active: bool,
-    mut inline_rename: Option<&mut InlineRename>,
+    mut ctx: TableContext<'_>,
 ) -> TableOutput {
     use egui_extras::{Column, TableBuilder};
 
     let modifiers = ui.input(|input| input.modifiers);
-    let pointer_pos = if drag_active {
+    let pointer_pos = if ctx.drag_active {
         ui.input(|input| {
             input
                 .pointer
@@ -613,7 +687,8 @@ pub fn draw_table<E: DirRow>(
     let mut event: Option<TableEvent> = None;
     let mut sort_click: Option<SortKey> = None;
     let mut hovered_dir: Option<usize> = None;
-    let rows = model.view().len();
+    let create_offset = usize::from(matches!(ctx.inline_edit, Some(TableEdit::CreateDir(_))));
+    let rows = model.view().len() + create_offset;
     // `height` é a caixa total do painel reservada para a tabela: o cabeçalho e a linha
     // separadora cabem dentro dela, e o corpo rola no que sobrar. O corpo é arredondado para
     // baixo em linhas inteiras para nenhum item aparecer cortado no rodapé.
@@ -621,7 +696,7 @@ pub fn draw_table<E: DirRow>(
     let raw_body = (height - crate::theme::Theme::HEADER_HEIGHT - 4.0).max(40.0);
     let body_height = ((raw_body / row_stride).floor() * row_stride).max(row_stride);
 
-    let builder = TableBuilder::new(ui)
+    let mut builder = TableBuilder::new(ui)
         .id_salt(id_salt)
         .sense(egui::Sense::click_and_drag())
         .striped(true)
@@ -632,6 +707,9 @@ pub fn draw_table<E: DirRow>(
         .column(Column::initial(320.0).at_least(140.0).clip(true))
         .column(Column::initial(90.0).at_least(70.0))
         .column(Column::remainder().at_least(130.0));
+    if let Some(target_row) = ctx.scroll_to_row {
+        builder = builder.scroll_to_row(target_row + create_offset, None);
+    }
 
     let sort = model.sort();
     let ascending = model.ascending();
@@ -656,18 +734,73 @@ pub fn draw_table<E: DirRow>(
         })
         .body(|body| {
             body.rows(crate::theme::Theme::ROW_HEIGHT, rows, |mut row| {
-                let view = row.index();
+                let row_idx = row.index();
+                if create_offset == 1 && row_idx == 0 {
+                    row.set_selected(true);
+                    row.col(|ui| {
+                        ui.horizontal(|ui| {
+                            crate::widgets::kind_icon(ui, theme, true);
+                            if let Some(TableEdit::CreateDir(create)) = ctx.inline_edit.as_mut() {
+                                let edit = ui.add_sized(
+                                    [ui.available_width(), crate::theme::Theme::ROW_HEIGHT - 4.0],
+                                    egui::TextEdit::singleline(&mut create.text)
+                                        .hint_text("Nome da pasta"),
+                                );
+                                if create.focus_pending {
+                                    edit.request_focus();
+                                    create.focus_pending = false;
+                                }
+                                let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                                if escape {
+                                    event = Some(TableEvent::CreateDirCancel);
+                                } else if enter || edit.lost_focus() {
+                                    event = Some(TableEvent::CreateDirCommit);
+                                }
+                            }
+                        });
+                    });
+                    row.col(|_| {});
+                    row.col(|_| {});
+                    return;
+                }
+
+                let view = row_idx - create_offset;
                 let selected = model.is_selected(view);
                 row.set_selected(selected);
                 let Some((_, entry)) = model.row(view) else {
                     return;
                 };
+                let is_cut = ctx
+                    .cut_names
+                    .is_some_and(|names| names.contains(entry.name()));
+                let fg_primary = if is_cut {
+                    theme.fg_primary().gamma_multiply(0.45)
+                } else {
+                    theme.fg_primary()
+                };
+                let fg_muted = if is_cut {
+                    theme.fg_muted().gamma_multiply(0.45)
+                } else {
+                    theme.fg_muted()
+                };
 
                 row.col(|ui| {
                     ui.horizontal(|ui| {
-                        crate::widgets::kind_icon(ui, theme, entry.is_dir());
-                        if let Some(rename) =
-                            inline_rename.as_deref_mut().filter(|r| r.view == view)
+                        let (glyph, icon_color) = if entry.is_dir() {
+                            (crate::icons::FOLDER, theme.accent())
+                        } else {
+                            (crate::icons::FILE, theme.fg_dim())
+                        };
+                        let icon_color = if is_cut {
+                            icon_color.gamma_multiply(0.45)
+                        } else {
+                            icon_color
+                        };
+                        ui.label(egui::RichText::new(glyph).size(14.0).color(icon_color));
+
+                        if let Some(TableEdit::Rename(rename)) = ctx.inline_edit.as_mut()
+                            && rename.view == view
                         {
                             let edit = ui.add_sized(
                                 [ui.available_width(), crate::theme::Theme::ROW_HEIGHT - 4.0],
@@ -685,7 +818,7 @@ pub fn draw_table<E: DirRow>(
                                 event = Some(TableEvent::RenameCommit);
                             }
                         } else {
-                            let text = egui::RichText::new(entry.name()).color(theme.fg_primary());
+                            let text = egui::RichText::new(entry.name()).color(fg_primary);
                             ui.add(egui::Label::new(text).truncate());
                         }
                     });
@@ -695,7 +828,7 @@ pub fn draw_table<E: DirRow>(
                         egui::Label::new(
                             egui::RichText::new(entry.size_text())
                                 .size(12.0)
-                                .color(theme.fg_muted()),
+                                .color(fg_muted),
                         )
                         .truncate(),
                     );
@@ -705,7 +838,7 @@ pub fn draw_table<E: DirRow>(
                         egui::Label::new(
                             egui::RichText::new(entry.date_text())
                                 .size(12.0)
-                                .color(theme.fg_muted()),
+                                .color(fg_muted),
                         )
                         .truncate(),
                     );
@@ -724,7 +857,7 @@ pub fn draw_table<E: DirRow>(
                     });
                 }
 
-                if drag_active
+                if ctx.drag_active
                     && entry.is_dir()
                     && pointer_pos.is_some_and(|pos| response.rect.contains(pos))
                 {
@@ -752,7 +885,7 @@ pub fn draw_table<E: DirRow>(
                         });
                         ui.close();
                     }
-                    if ui.button(transfer_label).clicked() {
+                    if ui.button(ctx.transfer_label).clicked() {
                         event = Some(TableEvent::Command {
                             view,
                             command: TableCommand::Transfer,
@@ -760,6 +893,20 @@ pub fn draw_table<E: DirRow>(
                         ui.close();
                     }
                     ui.separator();
+                    if ui.button("Recortar (Ctrl+X)").clicked() {
+                        event = Some(TableEvent::Command {
+                            view,
+                            command: TableCommand::Cut,
+                        });
+                        ui.close();
+                    }
+                    if ctx.can_paste && ui.button("Colar (Ctrl+V)").clicked() {
+                        event = Some(TableEvent::Command {
+                            view,
+                            command: TableCommand::Paste,
+                        });
+                        ui.close();
+                    }
                     if ui.button("Renomear (F2)").clicked() {
                         event = Some(TableEvent::Command {
                             view,

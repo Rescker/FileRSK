@@ -1,6 +1,6 @@
 //! Janela principal do FileRSK.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -9,7 +9,10 @@ use filersk_app::{AppHandle, Command, Event, LogLevel, QueueRow};
 use filersk_domain::{Entry, ItemId, RecentConnection, RemotePath, Site, SiteId, TransferState};
 
 use crate::assets;
-use crate::dirview::{self, DirModel, DirRow, InlineRename, TableCommand, TableEvent};
+use crate::dirview::{
+    self, DirModel, DirRow, InlineCreateDir, InlineRename, TableCommand, TableContext, TableEdit,
+    TableEvent,
+};
 use crate::theme::Theme;
 use crate::widgets;
 
@@ -205,10 +208,29 @@ struct PropertiesDialog {
     target: PropertiesTarget,
 }
 
-struct CreateDirDialog {
+struct InlineCreateDirState {
     pane: PaneKind,
-    name: String,
-    focus_pending: bool,
+    inline: InlineCreateDir,
+}
+
+struct CutClipboard {
+    source: PaneKind,
+    local_dir: PathBuf,
+    remote_dir: RemotePath,
+    local_items: Vec<(PathBuf, bool)>,
+    remote_items: Vec<(RemotePath, bool)>,
+    names: BTreeSet<String>,
+}
+
+enum UndoAction {
+    LocalMoves(Vec<(PathBuf, PathBuf)>),
+    RemoteMoves(Vec<(RemotePath, RemotePath)>),
+}
+
+#[derive(Default)]
+struct TypeAheadState {
+    query: String,
+    last_at: Option<std::time::Instant>,
 }
 
 /// Estado da aplicação de UI.
@@ -237,9 +259,14 @@ pub struct FileRskApp {
     show_save_site: bool,
     save_site_name: String,
     inline_rename: Option<InlineRenameState>,
+    inline_create_dir: Option<InlineCreateDirState>,
     delete_dialog: Option<DeleteDialog>,
     properties_dialog: Option<PropertiesDialog>,
-    create_dir_dialog: Option<CreateDirDialog>,
+    cut_clipboard: Option<CutClipboard>,
+    undo_stack: Vec<UndoAction>,
+    type_ahead: TypeAheadState,
+    local_scroll_to: Option<usize>,
+    remote_scroll_to: Option<usize>,
     drag_payload: Option<DragFiles>,
     local_hovered_dir: Option<usize>,
     remote_hovered_dir: Option<usize>,
@@ -300,9 +327,14 @@ impl FileRskApp {
             show_save_site: false,
             save_site_name: String::new(),
             inline_rename: None,
+            inline_create_dir: None,
             delete_dialog: None,
             properties_dialog: None,
-            create_dir_dialog: None,
+            cut_clipboard: None,
+            undo_stack: Vec::new(),
+            type_ahead: TypeAheadState::default(),
+            local_scroll_to: None,
+            remote_scroll_to: None,
             drag_payload: None,
             local_hovered_dir: None,
             remote_hovered_dir: None,
@@ -664,6 +696,8 @@ impl FileRskApp {
             TableEvent::DragStart { view } => self.start_drag(PaneKind::Local, view),
             TableEvent::RenameCommit => self.commit_inline_rename(),
             TableEvent::RenameCancel => self.inline_rename = None,
+            TableEvent::CreateDirCommit => self.commit_inline_create_dir(),
+            TableEvent::CreateDirCancel => self.inline_create_dir = None,
             TableEvent::Sort(key) => self.local.model.toggle_sort(key),
             TableEvent::Command { view, command } => {
                 if !self.local.model.is_selected(view) {
@@ -672,6 +706,8 @@ impl FileRskApp {
                 match command {
                     TableCommand::Open => self.open_local_selected(),
                     TableCommand::Transfer => self.upload_selection(),
+                    TableCommand::Cut => self.cut_selection(),
+                    TableCommand::Paste => self.paste_clipboard(),
                     TableCommand::Rename => self.start_inline_rename_view(PaneKind::Local, view),
                     TableCommand::Delete => self.open_delete_selected(),
                     TableCommand::CreateDir => self.open_create_dir_dialog(PaneKind::Local),
@@ -703,6 +739,8 @@ impl FileRskApp {
             TableEvent::DragStart { view } => self.start_drag(PaneKind::Remote, view),
             TableEvent::RenameCommit => self.commit_inline_rename(),
             TableEvent::RenameCancel => self.inline_rename = None,
+            TableEvent::CreateDirCommit => self.commit_inline_create_dir(),
+            TableEvent::CreateDirCancel => self.inline_create_dir = None,
             TableEvent::Sort(key) => self.remote.model.toggle_sort(key),
             TableEvent::Command { view, command } => {
                 if !self.remote.model.is_selected(view) {
@@ -711,6 +749,8 @@ impl FileRskApp {
                 match command {
                     TableCommand::Open => self.open_remote_selected(),
                     TableCommand::Transfer => self.transfer_selection(),
+                    TableCommand::Cut => self.cut_selection(),
+                    TableCommand::Paste => self.paste_clipboard(),
                     TableCommand::Rename => self.start_inline_rename_view(PaneKind::Remote, view),
                     TableCommand::Delete => self.open_delete_selected(),
                     TableCommand::CreateDir => self.open_create_dir_dialog(PaneKind::Remote),
@@ -743,11 +783,21 @@ impl FileRskApp {
                 PaneKind::Remote => self.remote.model.select_all(),
             }
         }
-        if keys.escape && self.drag_payload.take().is_none() {
+        if keys.escape && self.drag_payload.take().is_none() && self.cut_clipboard.take().is_none()
+        {
             match self.active {
                 PaneKind::Local => self.local.model.clear_selection(),
                 PaneKind::Remote => self.remote.model.clear_selection(),
             }
+        }
+        if keys.cut {
+            self.cut_selection();
+        }
+        if keys.paste {
+            self.paste_clipboard();
+        }
+        if keys.undo {
+            self.undo_last_action();
         }
         if keys.rename {
             self.open_rename_selected();
@@ -785,6 +835,57 @@ impl FileRskApp {
         }
         if keys.save_site {
             self.open_save_dialog();
+        }
+        self.handle_type_ahead(ctx);
+    }
+
+    fn handle_type_ahead(&mut self, ctx: &egui::Context) {
+        let text: String = ctx.input(|input| {
+            if input.modifiers.command || input.modifiers.ctrl || input.modifiers.alt {
+                return String::new();
+            }
+            input
+                .events
+                .iter()
+                .filter_map(|event| match event {
+                    egui::Event::Text(value) => Some(value.as_str()),
+                    _ => None,
+                })
+                .collect()
+        });
+        let filtered: String = text.chars().filter(|c| !c.is_control()).collect();
+        if filtered.is_empty() {
+            return;
+        }
+        let now = std::time::Instant::now();
+        let expired = self
+            .type_ahead
+            .last_at
+            .is_none_or(|prev| now.duration_since(prev).as_millis() > 800);
+        if expired {
+            self.type_ahead.query.clear();
+        }
+        self.type_ahead.last_at = Some(now);
+
+        let same_single =
+            filtered.chars().count() == 1 && self.type_ahead.query.eq_ignore_ascii_case(&filtered);
+        let cycle = if same_single {
+            true
+        } else {
+            self.type_ahead.query.push_str(&filtered);
+            false
+        };
+
+        let query = self.type_ahead.query.clone();
+        match self.active {
+            PaneKind::Local => {
+                self.local_scroll_to = self.local.model.type_ahead_match(&query, cycle);
+            }
+            PaneKind::Remote => {
+                if self.connected.is_some() {
+                    self.remote_scroll_to = self.remote.model.type_ahead_match(&query, cycle);
+                }
+            }
         }
     }
 
@@ -1392,11 +1493,8 @@ impl FileRskApp {
         let mut clear = false;
         egui::Window::new("Log")
             .open(&mut open)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .default_size([760.0, 380.0])
-            .default_pos(egui::pos2(
-                ui.ctx().content_rect().center().x - 380.0,
-                150.0,
-            ))
             .show(ui.ctx(), |ui| {
                 ui.horizontal(|ui| {
                     for filter in [
@@ -1474,11 +1572,8 @@ impl FileRskApp {
 
         egui::Window::new("Sites salvos")
             .open(&mut open)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .default_size([520.0, 440.0])
-            .default_pos(egui::pos2(
-                ui.ctx().content_rect().center().x - 260.0,
-                130.0,
-            ))
             .show(ui.ctx(), |ui| {
                 if self.sites.is_empty() {
                     ui.add_space(12.0);
@@ -1567,6 +1662,7 @@ impl FileRskApp {
         let mut save = false;
         egui::Window::new("Salvar conexão")
             .open(&mut open)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .collapsible(false)
             .resizable(false)
             .default_width(360.0)
@@ -1690,6 +1786,7 @@ impl FileRskApp {
                 if let Err(error) = std::fs::rename(&from, &to) {
                     self.error = Some(format!("Falha ao renomear: {error}"));
                 } else {
+                    self.push_undo(UndoAction::LocalMoves(vec![(to, from)]));
                     self.status = format!("Renomeado para {name}");
                     self.reload_local();
                 }
@@ -1700,6 +1797,7 @@ impl FileRskApp {
                     self.error = Some("Caminho remoto inválido.".to_owned());
                     return;
                 };
+                self.push_undo(UndoAction::RemoteMoves(vec![(to.clone(), from.clone())]));
                 self.remote.loading = true;
                 self.handle.send(Command::Rename { from, to });
             }
@@ -1781,6 +1879,7 @@ impl FileRskApp {
 
         egui::Window::new("Confirmar exclusão")
             .open(&mut open)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .collapsible(false)
             .resizable(false)
             .default_width(360.0)
@@ -1936,6 +2035,7 @@ impl FileRskApp {
 
         egui::Window::new("Propriedades")
             .open(&mut open)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .collapsible(false)
             .resizable(false)
             .default_width(380.0)
@@ -2109,86 +2209,37 @@ impl FileRskApp {
         if pane == PaneKind::Remote && self.connected.is_none() {
             return;
         }
-        self.create_dir_dialog = Some(CreateDirDialog {
+        self.active = pane;
+        self.inline_rename = None;
+        self.inline_create_dir = Some(InlineCreateDirState {
             pane,
-            name: String::new(),
-            focus_pending: true,
+            inline: InlineCreateDir {
+                text: String::new(),
+                focus_pending: true,
+            },
         });
     }
 
-    fn draw_create_dir_dialog(&mut self, ui: &mut egui::Ui) {
-        let Some(mut dialog) = self.create_dir_dialog.take() else {
+    fn commit_inline_create_dir(&mut self) {
+        let Some(state) = self.inline_create_dir.take() else {
             return;
         };
-        let theme = self.theme;
-        let mut open = true;
-        let mut submit = false;
-        let mut cancel = false;
-
-        let title = match dialog.pane {
-            PaneKind::Local => "Nova pasta local",
-            PaneKind::Remote => "Nova pasta remota",
-        };
-        egui::Window::new(title)
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .default_width(360.0)
-            .show(ui.ctx(), |ui| {
-                ui.label(
-                    RichText::new("Nome da pasta")
-                        .size(11.0)
-                        .color(theme.fg_muted()),
-                );
-                let response =
-                    ui.add_sized([320.0, 28.0], egui::TextEdit::singleline(&mut dialog.name));
-                if dialog.focus_pending {
-                    response.request_focus();
-                    dialog.focus_pending = false;
-                }
-                if ui.input(|i| i.key_pressed(egui::Key::Enter)) && response.lost_focus() {
-                    submit = true;
-                }
-                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                    cancel = true;
-                }
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if widgets::primary_button(ui, theme, "Criar").clicked() {
-                        submit = true;
-                    }
-                    if widgets::ghost_button(ui, "Cancelar").clicked() {
-                        cancel = true;
-                    }
-                });
-            });
-
-        if cancel || !open {
+        if state.inline.text.trim().is_empty() {
             return;
         }
-        if submit {
-            self.submit_create_dir(dialog);
-        } else {
-            self.create_dir_dialog = Some(dialog);
-        }
-    }
-
-    fn submit_create_dir(&mut self, dialog: CreateDirDialog) {
-        let local = dialog.pane == PaneKind::Local;
-        let name = match validate_entry_name(&dialog.name, local) {
+        let local = state.pane == PaneKind::Local;
+        let name = match validate_entry_name(&state.inline.text, local) {
             Ok(name) => name.to_owned(),
             Err(message) => {
                 self.error = Some(message.to_owned());
-                self.create_dir_dialog = Some(dialog);
                 return;
             }
         };
-        match dialog.pane {
+        match state.pane {
             PaneKind::Local => {
                 let target = self.local.path.join(&name);
                 if target.exists() {
                     self.error = Some(format!("Já existe um item chamado \"{name}\"."));
-                    self.create_dir_dialog = Some(dialog);
                     return;
                 }
                 if let Err(error) = std::fs::create_dir(&target) {
@@ -2201,7 +2252,6 @@ impl FileRskApp {
             PaneKind::Remote => {
                 let Ok(target) = self.remote.path.join(&name) else {
                     self.error = Some("Caminho remoto inválido.".to_owned());
-                    self.create_dir_dialog = Some(dialog);
                     return;
                 };
                 self.remote.loading = true;
@@ -2283,6 +2333,7 @@ impl FileRskApp {
         let theme = self.theme;
         let mut open = true;
         egui::Window::new("Erro")
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .collapsible(false)
             .resizable(false)
             .open(&mut open)
@@ -2433,7 +2484,11 @@ impl FileRskApp {
             let footer_height = 32.0;
             let footer_top = inner.bottom() - footer_height;
             let table_height = (footer_top - ui.cursor().top() - 2.0).max(60.0);
-            if self.local.model.view().is_empty() {
+            let has_inline_create = self
+                .inline_create_dir
+                .as_ref()
+                .is_some_and(|c| c.pane == PaneKind::Local);
+            if self.local.model.view().is_empty() && !has_inline_create {
                 ui.allocate_ui_with_layout(
                     egui::vec2(ui.available_width(), table_height),
                     Layout::top_down(Align::Center),
@@ -2453,22 +2508,40 @@ impl FileRskApp {
                     egui::vec2(ui.available_width(), table_height),
                     Sense::hover(),
                 );
+                let scroll_to = self.local_scroll_to.take();
                 ui.scope_builder(egui::UiBuilder::new().max_rect(table_rect), |ui| {
                     ui.set_clip_rect(table_rect);
-                    let inline_rename = self
-                        .inline_rename
+                    let inline_edit = if let Some(create) = self
+                        .inline_create_dir
                         .as_mut()
-                        .filter(|r| r.pane == PaneKind::Local)
-                        .map(|r| &mut r.inline);
+                        .filter(|c| c.pane == PaneKind::Local)
+                    {
+                        Some(TableEdit::CreateDir(&mut create.inline))
+                    } else {
+                        self.inline_rename
+                            .as_mut()
+                            .filter(|r| r.pane == PaneKind::Local)
+                            .map(|r| TableEdit::Rename(&mut r.inline))
+                    };
+                    let cut_names = self
+                        .cut_clipboard
+                        .as_ref()
+                        .filter(|c| c.source == PaneKind::Local && c.local_dir == self.local.path)
+                        .map(|c| &c.names);
                     let output = dirview::draw_table(
                         ui,
                         theme,
                         "local_table",
                         &self.local.model,
-                        "Enviar",
                         table_height,
-                        drag_active,
-                        inline_rename,
+                        TableContext {
+                            transfer_label: "Enviar",
+                            drag_active,
+                            inline_edit,
+                            scroll_to_row: scroll_to,
+                            cut_names,
+                            can_paste: self.cut_clipboard.is_some(),
+                        },
                     );
                     event = output.event;
                     self.local_hovered_dir = output.hovered_dir;
@@ -2680,7 +2753,11 @@ impl FileRskApp {
             let footer_height = 32.0;
             let footer_top = inner.bottom() - footer_height;
             let table_height = (footer_top - ui.cursor().top() - 2.0).max(60.0);
-            if self.remote.model.view().is_empty() {
+            let has_inline_create = self
+                .inline_create_dir
+                .as_ref()
+                .is_some_and(|c| c.pane == PaneKind::Remote);
+            if self.remote.model.view().is_empty() && !has_inline_create {
                 ui.allocate_ui_with_layout(
                     egui::vec2(ui.available_width(), table_height),
                     Layout::top_down(Align::Center),
@@ -2700,22 +2777,42 @@ impl FileRskApp {
                     egui::vec2(ui.available_width(), table_height),
                     Sense::hover(),
                 );
+                let scroll_to = self.remote_scroll_to.take();
                 ui.scope_builder(egui::UiBuilder::new().max_rect(table_rect), |ui| {
                     ui.set_clip_rect(table_rect);
-                    let inline_rename = self
-                        .inline_rename
+                    let inline_edit = if let Some(create) = self
+                        .inline_create_dir
                         .as_mut()
-                        .filter(|r| r.pane == PaneKind::Remote)
-                        .map(|r| &mut r.inline);
+                        .filter(|c| c.pane == PaneKind::Remote)
+                    {
+                        Some(TableEdit::CreateDir(&mut create.inline))
+                    } else {
+                        self.inline_rename
+                            .as_mut()
+                            .filter(|r| r.pane == PaneKind::Remote)
+                            .map(|r| TableEdit::Rename(&mut r.inline))
+                    };
+                    let cut_names = self
+                        .cut_clipboard
+                        .as_ref()
+                        .filter(|c| {
+                            c.source == PaneKind::Remote && c.remote_dir == self.remote.path
+                        })
+                        .map(|c| &c.names);
                     let output = dirview::draw_table(
                         ui,
                         theme,
                         "remote_table",
                         &self.remote.model,
-                        "Baixar",
                         table_height,
-                        drag_active,
-                        inline_rename,
+                        TableContext {
+                            transfer_label: "Baixar",
+                            drag_active,
+                            inline_edit,
+                            scroll_to_row: scroll_to,
+                            cut_names,
+                            can_paste: self.cut_clipboard.is_some() && self.connected.is_some(),
+                        },
                     );
                     event = output.event;
                     self.remote_hovered_dir = output.hovered_dir;
@@ -3000,6 +3097,20 @@ impl FileRskApp {
                     .filter(|path| path != &target_dir)
                     .collect();
                 if !items.is_empty() {
+                    let undo_pairs: Vec<(RemotePath, RemotePath)> = items
+                        .iter()
+                        .filter_map(|from| {
+                            let name = from.file_name();
+                            if name.is_empty() {
+                                return None;
+                            }
+                            let to = target_dir.join(name).ok()?;
+                            (from != &to).then_some((to, from.clone()))
+                        })
+                        .collect();
+                    if !undo_pairs.is_empty() {
+                        self.push_undo(UndoAction::RemoteMoves(undo_pairs));
+                    }
                     self.remote.loading = true;
                     self.handle.send(Command::MoveRemote { items, target_dir });
                 }
@@ -3040,7 +3151,7 @@ impl FileRskApp {
     }
 
     fn move_local_items(&mut self, items: &[PathBuf], target_dir: &Path) {
-        let mut moved = 0usize;
+        let mut moved_pairs = Vec::new();
         for src in items {
             let Some(name) = src.file_name() else {
                 continue;
@@ -3060,11 +3171,189 @@ impl FileRskApp {
                 self.error = Some(format!("Falha ao mover: {error}"));
                 break;
             }
-            moved += 1;
+            moved_pairs.push((dest, src.clone()));
         }
-        if moved > 0 {
-            self.status = format!("{moved} item(ns) movido(s)");
+        if !moved_pairs.is_empty() {
+            let count = moved_pairs.len();
+            self.push_undo(UndoAction::LocalMoves(moved_pairs));
+            self.status = format!("{count} item(ns) movido(s)");
             self.reload_local();
+        }
+    }
+
+    fn cut_selection(&mut self) {
+        match self.active {
+            PaneKind::Local => {
+                let local_items: Vec<(PathBuf, bool)> = self
+                    .local
+                    .model
+                    .iter_selected()
+                    .map(|e| (e.path.clone(), e.is_dir))
+                    .collect();
+                if local_items.is_empty() {
+                    return;
+                }
+                let names: BTreeSet<String> = self
+                    .local
+                    .model
+                    .iter_selected()
+                    .map(|e| e.name.to_string())
+                    .collect();
+                let count = local_items.len();
+                self.cut_clipboard = Some(CutClipboard {
+                    source: PaneKind::Local,
+                    local_dir: self.local.path.clone(),
+                    remote_dir: RemotePath::root(),
+                    local_items,
+                    remote_items: Vec::new(),
+                    names,
+                });
+                self.status = format!("{count} item(ns) recortado(s) — use Ctrl+V para colar");
+            }
+            PaneKind::Remote => {
+                if self.connected.is_none() {
+                    return;
+                }
+                let remote_items: Vec<(RemotePath, bool)> = self
+                    .remote
+                    .model
+                    .iter_selected()
+                    .map(|e| (e.path.clone(), e.is_dir()))
+                    .collect();
+                if remote_items.is_empty() {
+                    return;
+                }
+                let names: BTreeSet<String> = self
+                    .remote
+                    .model
+                    .iter_selected()
+                    .map(|e| e.name.to_string())
+                    .collect();
+                let count = remote_items.len();
+                self.cut_clipboard = Some(CutClipboard {
+                    source: PaneKind::Remote,
+                    local_dir: PathBuf::new(),
+                    remote_dir: self.remote.path.clone(),
+                    local_items: Vec::new(),
+                    remote_items,
+                    names,
+                });
+                self.status = format!("{count} item(ns) recortado(s) — use Ctrl+V para colar");
+            }
+        }
+    }
+
+    fn paste_clipboard(&mut self) {
+        let Some(clip) = self.cut_clipboard.take() else {
+            return;
+        };
+        match (clip.source, self.active) {
+            (PaneKind::Local, PaneKind::Local) => {
+                let items: Vec<PathBuf> = clip.local_items.into_iter().map(|(p, _)| p).collect();
+                let target_dir = self.local.path.clone();
+                self.move_local_items(&items, &target_dir);
+            }
+            (PaneKind::Remote, PaneKind::Remote) if self.connected.is_some() => {
+                let target_dir = self.remote.path.clone();
+                let items: Vec<RemotePath> =
+                    clip.remote_items.into_iter().map(|(p, _)| p).collect();
+                let undo_pairs: Vec<(RemotePath, RemotePath)> = items
+                    .iter()
+                    .filter_map(|from| {
+                        let name = from.file_name();
+                        if name.is_empty() {
+                            return None;
+                        }
+                        let to = target_dir.join(name).ok()?;
+                        (from != &to).then_some((to, from.clone()))
+                    })
+                    .collect();
+                if !undo_pairs.is_empty() {
+                    self.push_undo(UndoAction::RemoteMoves(undo_pairs));
+                    self.remote.loading = true;
+                    self.handle.send(Command::MoveRemote { items, target_dir });
+                }
+            }
+            (PaneKind::Local, PaneKind::Remote) if self.connected.is_some() => {
+                let files: Vec<PathBuf> = clip
+                    .local_items
+                    .into_iter()
+                    .filter(|(_, is_dir)| !*is_dir)
+                    .map(|(p, _)| p)
+                    .collect();
+                if files.is_empty() {
+                    "Envio de pastas inteiras ainda não suportado; selecione arquivos."
+                        .clone_into(&mut self.status);
+                    return;
+                }
+                self.handle.send(Command::Upload {
+                    local: files,
+                    remote_dir: self.remote.path.clone(),
+                });
+            }
+            (PaneKind::Remote, PaneKind::Local) => {
+                let files: Vec<RemotePath> = clip
+                    .remote_items
+                    .into_iter()
+                    .filter(|(_, is_dir)| !*is_dir)
+                    .map(|(p, _)| p)
+                    .collect();
+                if files.is_empty() {
+                    "Download de pastas inteiras ainda não suportado; selecione arquivos."
+                        .clone_into(&mut self.status);
+                    return;
+                }
+                self.handle.send(Command::Download {
+                    remote: files,
+                    local_dir: self.local.path.clone(),
+                });
+            }
+            _ => {}
+        }
+    }
+
+    fn push_undo(&mut self, action: UndoAction) {
+        if self.undo_stack.len() >= 20 {
+            self.undo_stack.remove(0);
+        }
+        self.undo_stack.push(action);
+    }
+
+    fn undo_last_action(&mut self) {
+        let Some(action) = self.undo_stack.pop() else {
+            return;
+        };
+        match action {
+            UndoAction::LocalMoves(pairs) => {
+                let mut undone = 0usize;
+                for (current, original) in pairs {
+                    if !current.exists() || original.exists() {
+                        continue;
+                    }
+                    if let Err(error) = std::fs::rename(&current, &original) {
+                        self.error = Some(format!("Falha ao desfazer: {error}"));
+                        break;
+                    }
+                    undone += 1;
+                }
+                if undone > 0 {
+                    "Ação desfeita (Ctrl+Z)".clone_into(&mut self.status);
+                    self.reload_local();
+                }
+            }
+            UndoAction::RemoteMoves(pairs) => {
+                if self.connected.is_none() {
+                    return;
+                }
+                self.remote.loading = true;
+                for (current, original) in pairs {
+                    self.handle.send(Command::Rename {
+                        from: current,
+                        to: original,
+                    });
+                }
+                "Ação desfeita (Ctrl+Z)".clone_into(&mut self.status);
+            }
         }
     }
 
@@ -3117,7 +3406,6 @@ impl eframe::App for FileRskApp {
         self.draw_save_site(ui);
         self.draw_delete_dialog(ui);
         self.draw_properties_dialog(ui);
-        self.draw_create_dir_dialog(ui);
         self.draw_error(ui);
     }
 
@@ -3138,6 +3426,9 @@ struct Shortcuts {
     enter: bool,
     escape: bool,
     select_all: bool,
+    cut: bool,
+    paste: bool,
+    undo: bool,
     toggle_queue: bool,
     save_site: bool,
     up: bool,
@@ -3159,6 +3450,9 @@ impl Shortcuts {
             enter: input.key_pressed(egui::Key::Enter),
             escape: input.key_pressed(egui::Key::Escape),
             select_all: input.modifiers.command && input.key_pressed(egui::Key::A),
+            cut: input.modifiers.command && input.key_pressed(egui::Key::X),
+            paste: input.modifiers.command && input.key_pressed(egui::Key::V),
+            undo: input.modifiers.command && input.key_pressed(egui::Key::Z),
             toggle_queue: input.modifiers.command && input.key_pressed(egui::Key::P),
             save_site: input.modifiers.command && input.key_pressed(egui::Key::S),
             up: input.key_pressed(egui::Key::ArrowUp),
