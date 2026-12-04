@@ -1782,49 +1782,65 @@ impl FileRskApp {
             .default_pos(ui.ctx().content_rect().center())
             .collapsible(false)
             .resizable(false)
-            .default_width(340.0)
+            .auto_sized()
             .show(ui.ctx(), |ui| {
-                ui.set_min_width(300.0);
-                ui.label(
-                    RichText::new(tr(lang, "Tema", "Theme"))
-                        .size(12.0)
-                        .strong()
-                        .color(theme.fg_primary()),
-                );
-                ui.add_space(6.0);
-                theme_pill_switcher(ui, theme, lang, &mut self.target_dark);
+                ui.set_width(290.0);
+                egui::Grid::new("settings_grid")
+                    .num_columns(2)
+                    .spacing([14.0, 12.0])
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(tr(lang, "Tema", "Theme"))
+                                .size(12.0)
+                                .strong()
+                                .color(theme.fg_primary()),
+                        );
+                        theme_pill_switcher(ui, theme, lang, &mut self.target_dark);
+                        ui.end_row();
 
-                ui.add_space(14.0);
-                ui.label(
-                    RichText::new(tr(lang, "Idioma", "Language"))
-                        .size(12.0)
-                        .strong()
-                        .color(theme.fg_primary()),
-                );
-                ui.add_space(6.0);
-                let lang_label = match self.lang {
-                    Lang::PtBr => "Português (BR)",
-                    Lang::En => "English",
-                };
-                egui::ComboBox::from_id_salt("settings_lang")
-                    .width(200.0)
-                    .selected_text(lang_label)
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.lang, Lang::PtBr, "Português (BR)");
-                        ui.selectable_value(&mut self.lang, Lang::En, "English");
+                        ui.label(
+                            RichText::new(tr(lang, "Idioma", "Language"))
+                                .size(12.0)
+                                .strong()
+                                .color(theme.fg_primary()),
+                        );
+                        let lang_label = match self.lang {
+                            Lang::PtBr => "Português (BR)",
+                            Lang::En => "English",
+                        };
+                        egui::ComboBox::from_id_salt("settings_lang")
+                            .width(170.0)
+                            .selected_text(lang_label)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut self.lang, Lang::PtBr, "Português (BR)");
+                                ui.selectable_value(&mut self.lang, Lang::En, "English");
+                            });
+                        ui.end_row();
                     });
 
                 if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                     close = true;
                 }
-                ui.add_space(16.0);
+                ui.add_space(10.0);
                 ui.separator();
-                ui.add_space(8.0);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if widgets::outline_button(ui, theme, tr(lang, "Fechar", "Close")).clicked() {
-                        close = true;
-                    }
-                });
+                ui.add_space(6.0);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), 28.0),
+                    Layout::right_to_left(Align::Center),
+                    |ui| {
+                        if widgets::outline_button(ui, theme, tr(lang, "Fechar", "Close")).clicked()
+                        {
+                            close = true;
+                        }
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            ui.label(
+                                RichText::new(concat!("v", env!("CARGO_PKG_VERSION")))
+                                    .size(11.0)
+                                    .color(theme.fg_dim()),
+                            );
+                        });
+                    },
+                );
             });
 
         if self.target_dark != prev_dark || self.lang != prev_lang {
