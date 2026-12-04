@@ -6,7 +6,7 @@
   <img src="assets/logo-light.png" alt="FileRSK" width="360" />
 </picture>
 
-# FileRSK v1.0.9
+# FileRSK v1.0.10
 
 **Cliente FTP/FTPS desktop para Windows, escrito em Rust.**  
 Painel duplo local/remoto, fila de transferências persistente e baixo consumo de memória.
@@ -28,7 +28,7 @@ Painel duplo local/remoto, fila de transferências persistente e baixo consumo d
 
 Baixe a versão mais recente na página de [**Releases**](https://github.com/Rescker/FileRSK/releases):
 
-- **`FileRSK-Setup-1.0.9.exe`** *(recomendado)* — instalador por usuário (sem privilégios de administrador), com atalho no Menu Iniciar e desinstalador nativo.
+- **`FileRSK-Setup-1.0.10.exe`** *(recomendado)* — instalador por usuário (sem privilégios de administrador), com atalho no Menu Iniciar e desinstalador nativo.
 - **`filersk.exe`** — executável portátil único, sem dependências externas.
 
 ## Recursos
