@@ -213,8 +213,11 @@ unimplemented = "deny"
 
 ### 5.7 Estilo
 
-- Identificadores, comentários e commits em **inglês**. Strings de UI em **pt-BR**, centralizadas
-  em `crates/ui/src/i18n` (sem literais espalhados). Documentação em **português**.
+- Identificadores e comentários em **inglês** (ou português consistente no domínio). Commits em
+  **pt-BR** com escopo obrigatório. Documentação em **português**.
+- **i18n obrigatório (`pt-BR` e `en`):** toda string visível na UI (botões, modais, menus de
+  contexto, fila, barra de status, validações e erros) deve usar `i18n::tr(lang, pt, en)` (ou
+  `match lang`) a partir de `crates/ui/src/i18n.rs`. Nunca introduza texto novo em um único idioma.
 - Comentário explica **por que**, não o que o código óbvio já diz. Sem código comentado.
 - Funções pequenas, nomes específicos (`resume_offset`, não `offset`), newtypes para IDs
   (`ItemId`, `SiteId`, `SessionId`) para impedir troca acidental.
@@ -235,10 +238,26 @@ unimplemented = "deny"
   entrada via `raw.dropped_files`; saída via crate `drag` (OLE no Windows).
 - Progresso: snapshot a 10 Hz; `ctx.request_repaint()` somente quando há evento novo.
 - Acessibilidade: AccessKit ligado; widgets customizados recebem `Response::widget_info`.
-- Teclado: atalhos essenciais (F2, F5, Tab, Enter, Delete, Ctrl+P, Ctrl+S) sempre funcionais;
-  toda ação de menu tem atalho documentado em `docs/ARCHITECTURE.md`.
-- Tema claro/escuro seguindo o SO; tipografia Segoe UI Variable (fallback Inter embutida);
-  ícones Lucide (ISC) ou Phosphor (MIT); sem gradientes, sombras pesadas ou animações longas.
+- Teclado: atalhos essenciais (`F2` renomear inline, `F5` atualizar, `Tab`, `Enter`, `Delete` com
+  confirmação, `Ctrl+X`/`Ctrl+V`, `Ctrl+Z`, `Ctrl+P`, `Ctrl+S`, busca rápida por digitação)
+  sempre funcionais; `handle_shortcuts` é bloqueado quando há modal aberto (`has_open_modal`).
+- Janela e preferências: a janela principal abre centralizada (`centered: true`) e o painel local
+  inicia na Área de Trabalho do usuário (`default_local_dir`). Tema (`dark`/`light` com transição
+  suave em ~180 ms via `Theme::at`, sem branco puro estourado), idioma (`pt`/`en`) e
+  `ignored_version` persistem em `%LOCALAPPDATA%\FileRSK\prefs.ini` (compatível com o `[INI]`
+  do instalador Inno Setup).
+- Modais e popups: abrem centralizados com `.pivot(Align2::CENTER_CENTER).default_pos(...)` —
+  **nunca** use `.anchor(...)` fixo, para o usuário poder arrastar qualquer modal livremente.
+  Botões secundários (`Fechar`/`Cancelar`) em modais usam `widgets::outline_button`.
+- Atualizações: verificação assíncrona e silenciosa no startup em `crates/app/src/updater.rs`
+  (`HEAD /releases/latest` com `rustls`), exibindo faixa discreta no topo sem auto-update
+  silencioso.
+- Tema e ícones: Phosphor via `egui-phosphor` (subset); sem gradientes, sombras pesadas ou
+  animações longas; tipografia Segoe UI Variable via provider do sistema.
+- Empacotamento e versão: `FileDescription = "FileRSK"` em `crates/filersk/build.rs` (nome
+  limpo no Gerenciador de Tarefas), ícone embutido via `winresource`, instalador per-user em
+  `installer/filersk.iss`, e versão do workspace (`Cargo.toml` + `README.md` + `filersk.iss`)
+  incrementada a cada release com tag `v*`.
 - Identidade visual: `id.visual/` guarda os originais; `assets/` guarda os derivados embutidos
   (`icon.ico`, `icon-256.rgba`, `logo-512x256.rgba`). Nunca carregue ícone de disco em runtime:
   use `crates/ui/src/assets.rs` (`include_bytes!`). Trocar o logo exige regenerar `assets/`
