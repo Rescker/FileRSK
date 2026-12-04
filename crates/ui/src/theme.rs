@@ -103,6 +103,24 @@ impl Theme {
         )
     }
 
+    /// Fundo opaco da faixa de atualização (evita transparência sobre o clear color).
+    #[must_use]
+    pub fn bg_banner(self) -> Color32 {
+        self.mix(
+            Color32::from_rgb(0xD2, 0xE1, 0xF7),
+            Color32::from_rgb(0x16, 0x23, 0x38),
+        )
+    }
+
+    /// Borda da faixa de atualização no topo.
+    #[must_use]
+    pub fn border_banner(self) -> Color32 {
+        self.mix(
+            Color32::from_rgb(0x9D, 0xBE, 0xEE),
+            Color32::from_rgb(0x28, 0x42, 0x6B),
+        )
+    }
+
     #[must_use]
     pub fn border(self) -> Color32 {
         self.mix(
@@ -328,4 +346,30 @@ fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
         lerp(a.b(), b.b()),
         lerp(a.a(), b.a()),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rgb_sum(color: Color32) -> f32 {
+        f32::from(color.r()) + f32::from(color.g()) + f32::from(color.b())
+    }
+
+    #[test]
+    fn banner_colors_are_opaque_and_contrast_with_text() {
+        let light = Theme::light();
+        let dark = Theme::dark();
+
+        assert_eq!(light.bg_banner().a(), 255);
+        assert_eq!(dark.bg_banner().a(), 255);
+        assert_eq!(light.border_banner().a(), 255);
+        assert_eq!(dark.border_banner().a(), 255);
+
+        // No tema claro o fundo da faixa deve ser bem mais claro que o texto primário.
+        assert!(rgb_sum(light.bg_banner()) > rgb_sum(light.fg_primary()) + 300.0);
+
+        // No tema escuro o texto primário deve ser bem mais claro que o fundo da faixa.
+        assert!(rgb_sum(dark.fg_primary()) > rgb_sum(dark.bg_banner()) + 300.0);
+    }
 }

@@ -3950,8 +3950,8 @@ impl FileRskApp {
         egui::Panel::top("update_banner")
             .frame(
                 egui::Frame::NONE
-                    .fill(theme.accent().gamma_multiply(0.14))
-                    .stroke(Stroke::new(1.0, theme.accent().gamma_multiply(0.35)))
+                    .fill(theme.bg_banner())
+                    .stroke(Stroke::new(1.0, theme.border_banner()))
                     .inner_margin(Margin::symmetric(Theme::MARGIN_I8, pad_v)),
             )
             .show(ui, |ui| {
