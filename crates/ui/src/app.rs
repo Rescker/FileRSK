@@ -10,7 +10,7 @@ use filersk_domain::{Entry, ItemId, RecentConnection, RemotePath, Site, SiteId, 
 
 use crate::assets;
 use crate::dirview::{
-    self, DirModel, DirRow, InlineCreateDir, InlineRename, TableCommand, TableContext, TableEdit,
+    self, DirModel, DirRow, InlineCreate, InlineRename, TableCommand, TableContext, TableEdit,
     TableEvent,
 };
 use crate::theme::Theme;
@@ -208,9 +208,9 @@ struct PropertiesDialog {
     target: PropertiesTarget,
 }
 
-struct InlineCreateDirState {
+struct InlineCreateState {
     pane: PaneKind,
-    inline: InlineCreateDir,
+    inline: InlineCreate,
 }
 
 struct CutClipboard {
@@ -259,7 +259,7 @@ pub struct FileRskApp {
     show_save_site: bool,
     save_site_name: String,
     inline_rename: Option<InlineRenameState>,
-    inline_create_dir: Option<InlineCreateDirState>,
+    inline_create: Option<InlineCreateState>,
     delete_dialog: Option<DeleteDialog>,
     properties_dialog: Option<PropertiesDialog>,
     cut_clipboard: Option<CutClipboard>,
@@ -327,7 +327,7 @@ impl FileRskApp {
             show_save_site: false,
             save_site_name: String::new(),
             inline_rename: None,
-            inline_create_dir: None,
+            inline_create: None,
             delete_dialog: None,
             properties_dialog: None,
             cut_clipboard: None,
@@ -696,8 +696,8 @@ impl FileRskApp {
             TableEvent::DragStart { view } => self.start_drag(PaneKind::Local, view),
             TableEvent::RenameCommit => self.commit_inline_rename(),
             TableEvent::RenameCancel => self.inline_rename = None,
-            TableEvent::CreateDirCommit => self.commit_inline_create_dir(),
-            TableEvent::CreateDirCancel => self.inline_create_dir = None,
+            TableEvent::CreateCommit => self.commit_inline_create(),
+            TableEvent::CreateCancel => self.inline_create = None,
             TableEvent::Sort(key) => self.local.model.toggle_sort(key),
             TableEvent::Command { view, command } => {
                 if !self.local.model.is_selected(view) {
@@ -710,7 +710,8 @@ impl FileRskApp {
                     TableCommand::Paste => self.paste_clipboard(),
                     TableCommand::Rename => self.start_inline_rename_view(PaneKind::Local, view),
                     TableCommand::Delete => self.open_delete_selected(),
-                    TableCommand::CreateDir => self.open_create_dir_dialog(PaneKind::Local),
+                    TableCommand::CreateDir => self.open_create_inline(PaneKind::Local, true),
+                    TableCommand::CreateFile => self.open_create_inline(PaneKind::Local, false),
                     TableCommand::Properties => self.open_properties(PaneKind::Local, view),
                     TableCommand::CopyName => {
                         if let Some((_, entry)) = self.local.model.row(view) {
@@ -739,8 +740,8 @@ impl FileRskApp {
             TableEvent::DragStart { view } => self.start_drag(PaneKind::Remote, view),
             TableEvent::RenameCommit => self.commit_inline_rename(),
             TableEvent::RenameCancel => self.inline_rename = None,
-            TableEvent::CreateDirCommit => self.commit_inline_create_dir(),
-            TableEvent::CreateDirCancel => self.inline_create_dir = None,
+            TableEvent::CreateCommit => self.commit_inline_create(),
+            TableEvent::CreateCancel => self.inline_create = None,
             TableEvent::Sort(key) => self.remote.model.toggle_sort(key),
             TableEvent::Command { view, command } => {
                 if !self.remote.model.is_selected(view) {
@@ -753,7 +754,8 @@ impl FileRskApp {
                     TableCommand::Paste => self.paste_clipboard(),
                     TableCommand::Rename => self.start_inline_rename_view(PaneKind::Remote, view),
                     TableCommand::Delete => self.open_delete_selected(),
-                    TableCommand::CreateDir => self.open_create_dir_dialog(PaneKind::Remote),
+                    TableCommand::CreateDir => self.open_create_inline(PaneKind::Remote, true),
+                    TableCommand::CreateFile => self.open_create_inline(PaneKind::Remote, false),
                     TableCommand::Properties => self.open_properties(PaneKind::Remote, view),
                     TableCommand::CopyName => {
                         if let Some((_, entry)) = self.remote.model.row(view) {
@@ -1144,33 +1146,7 @@ impl FileRskApp {
 
     fn draw_status(&mut self, ui: &mut egui::Ui) {
         let theme = self.theme;
-        let active = self
-            .queue
-            .iter()
-            .filter(|row| row.state == TransferState::Running)
-            .count();
-        let pending = self
-            .queue
-            .iter()
-            .filter(|row| {
-                matches!(
-                    row.state,
-                    TransferState::Queued | TransferState::WaitingSlot
-                )
-            })
-            .count();
-        let up: u64 = self
-            .queue
-            .iter()
-            .filter(|row| row.direction == "upload")
-            .map(|row| row.bytes_per_second)
-            .sum();
-        let down: u64 = self
-            .queue
-            .iter()
-            .filter(|row| row.direction == "download")
-            .map(|row| row.bytes_per_second)
-            .sum();
+        let (active, pending, up, down) = queue_metrics(&self.queue);
         let selected = match self.active {
             PaneKind::Local => self.local.model.selection_len(),
             PaneKind::Remote => self.remote.model.selection_len(),
@@ -1236,6 +1212,12 @@ impl FileRskApp {
                         {
                             self.show_queue = !self.show_queue;
                         }
+                        ui.label(
+                            RichText::new(concat!("v", env!("CARGO_PKG_VERSION")))
+                                .size(11.0)
+                                .color(theme.fg_dim()),
+                        );
+                        ui.add_space(4.0);
                         ui.label(
                             RichText::new(&self.status)
                                 .size(11.0)
@@ -2212,23 +2194,24 @@ impl FileRskApp {
         }
     }
 
-    fn open_create_dir_dialog(&mut self, pane: PaneKind) {
+    fn open_create_inline(&mut self, pane: PaneKind, is_dir: bool) {
         if pane == PaneKind::Remote && self.connected.is_none() {
             return;
         }
         self.active = pane;
         self.inline_rename = None;
-        self.inline_create_dir = Some(InlineCreateDirState {
+        self.inline_create = Some(InlineCreateState {
             pane,
-            inline: InlineCreateDir {
+            inline: InlineCreate {
+                is_dir,
                 text: String::new(),
                 focus_pending: true,
             },
         });
     }
 
-    fn commit_inline_create_dir(&mut self) {
-        let Some(state) = self.inline_create_dir.take() else {
+    fn commit_inline_create(&mut self) {
+        let Some(state) = self.inline_create.take() else {
             return;
         };
         if state.inline.text.trim().is_empty() {
@@ -2242,8 +2225,8 @@ impl FileRskApp {
                 return;
             }
         };
-        match state.pane {
-            PaneKind::Local => {
+        match (state.pane, state.inline.is_dir) {
+            (PaneKind::Local, true) => {
                 let target = self.local.path.join(&name);
                 if target.exists() {
                     self.error = Some(format!("Já existe um item chamado \"{name}\"."));
@@ -2256,13 +2239,38 @@ impl FileRskApp {
                     self.reload_local();
                 }
             }
-            PaneKind::Remote => {
+            (PaneKind::Local, false) => {
+                let target = self.local.path.join(&name);
+                if target.exists() {
+                    self.error = Some(format!("Já existe um item chamado \"{name}\"."));
+                    return;
+                }
+                if let Err(error) = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&target)
+                {
+                    self.error = Some(format!("Falha ao criar arquivo: {error}"));
+                } else {
+                    self.status = format!("Arquivo \"{name}\" criado");
+                    self.reload_local();
+                }
+            }
+            (PaneKind::Remote, true) => {
                 let Ok(target) = self.remote.path.join(&name) else {
                     self.error = Some("Caminho remoto inválido.".to_owned());
                     return;
                 };
                 self.remote.loading = true;
                 self.handle.send(Command::CreateDir(target));
+            }
+            (PaneKind::Remote, false) => {
+                let Ok(target) = self.remote.path.join(&name) else {
+                    self.error = Some("Caminho remoto inválido.".to_owned());
+                    return;
+                };
+                self.remote.loading = true;
+                self.handle.send(Command::CreateFile(target));
             }
         }
     }
@@ -2407,6 +2415,7 @@ impl FileRskApp {
         let mut up = false;
         let mut pick = false;
         let mut create_dir = false;
+        let mut create_file = false;
         let mut filter_changed = false;
         let mut toggle_all: Option<bool> = None;
         let mut upload = false;
@@ -2429,6 +2438,11 @@ impl FileRskApp {
                     .clicked()
                 {
                     create_dir = true;
+                }
+                if widgets::icon_button(ui, theme, crate::icons::FILE_PLUS, "Novo arquivo")
+                    .clicked()
+                {
+                    create_file = true;
                 }
                 if widgets::icon_button(
                     ui,
@@ -2492,7 +2506,7 @@ impl FileRskApp {
             let footer_top = inner.bottom() - footer_height;
             let table_height = (footer_top - ui.cursor().top() - 2.0).max(60.0);
             let has_inline_create = self
-                .inline_create_dir
+                .inline_create
                 .as_ref()
                 .is_some_and(|c| c.pane == PaneKind::Local);
             if self.local.model.view().is_empty() && !has_inline_create {
@@ -2507,6 +2521,10 @@ impl FileRskApp {
                     ui.set_min_width(180.0);
                     if ui.button("Nova pasta…").clicked() {
                         create_dir = true;
+                        ui.close();
+                    }
+                    if ui.button("Novo arquivo…").clicked() {
+                        create_file = true;
                         ui.close();
                     }
                     if self.cut_clipboard.is_some() && ui.button("Colar (Ctrl+V)").clicked() {
@@ -2551,6 +2569,10 @@ impl FileRskApp {
                         create_dir = true;
                         ui.close();
                     }
+                    if ui.button("Novo arquivo…").clicked() {
+                        create_file = true;
+                        ui.close();
+                    }
                     if self.cut_clipboard.is_some() && ui.button("Colar (Ctrl+V)").clicked() {
                         event = Some(TableEvent::Command {
                             view: 0,
@@ -2571,11 +2593,11 @@ impl FileRskApp {
                 ui.scope_builder(egui::UiBuilder::new().max_rect(table_rect), |ui| {
                     ui.set_clip_rect(table_rect);
                     let inline_edit = if let Some(create) = self
-                        .inline_create_dir
+                        .inline_create
                         .as_mut()
                         .filter(|c| c.pane == PaneKind::Local)
                     {
-                        Some(TableEdit::CreateDir(&mut create.inline))
+                        Some(TableEdit::Create(&mut create.inline))
                     } else {
                         self.inline_rename
                             .as_mut()
@@ -2664,7 +2686,10 @@ impl FileRskApp {
             self.go_up_local();
         }
         if create_dir {
-            self.open_create_dir_dialog(PaneKind::Local);
+            self.open_create_inline(PaneKind::Local, true);
+        }
+        if create_file {
+            self.open_create_inline(PaneKind::Local, false);
         }
         if pick {
             // `set_parent` faz o diálogo ser *owned* pela janela principal: sem isso o
@@ -2695,6 +2720,7 @@ impl FileRskApp {
         let mut refresh = false;
         let mut up = false;
         let mut create_dir = false;
+        let mut create_file = false;
         let mut filter_changed = false;
         let mut toggle_all: Option<bool> = None;
         let mut download = false;
@@ -2719,6 +2745,12 @@ impl FileRskApp {
                         .clicked()
                 {
                     create_dir = true;
+                }
+                if self.connected.is_some()
+                    && widgets::icon_button(ui, theme, crate::icons::FILE_PLUS, "Novo arquivo")
+                        .clicked()
+                {
+                    create_file = true;
                 }
                 if self.remote.loading {
                     ui.spinner();
@@ -2813,7 +2845,7 @@ impl FileRskApp {
             let footer_top = inner.bottom() - footer_height;
             let table_height = (footer_top - ui.cursor().top() - 2.0).max(60.0);
             let has_inline_create = self
-                .inline_create_dir
+                .inline_create
                 .as_ref()
                 .is_some_and(|c| c.pane == PaneKind::Remote);
             if self.remote.model.view().is_empty() && !has_inline_create {
@@ -2828,6 +2860,10 @@ impl FileRskApp {
                     ui.set_min_width(180.0);
                     if ui.button("Nova pasta…").clicked() {
                         create_dir = true;
+                        ui.close();
+                    }
+                    if ui.button("Novo arquivo…").clicked() {
+                        create_file = true;
                         ui.close();
                     }
                     if self.cut_clipboard.is_some()
@@ -2875,6 +2911,10 @@ impl FileRskApp {
                         create_dir = true;
                         ui.close();
                     }
+                    if ui.button("Novo arquivo…").clicked() {
+                        create_file = true;
+                        ui.close();
+                    }
                     if self.cut_clipboard.is_some()
                         && self.connected.is_some()
                         && ui.button("Colar (Ctrl+V)").clicked()
@@ -2898,11 +2938,11 @@ impl FileRskApp {
                 ui.scope_builder(egui::UiBuilder::new().max_rect(table_rect), |ui| {
                     ui.set_clip_rect(table_rect);
                     let inline_edit = if let Some(create) = self
-                        .inline_create_dir
+                        .inline_create
                         .as_mut()
                         .filter(|c| c.pane == PaneKind::Remote)
                     {
-                        Some(TableEdit::CreateDir(&mut create.inline))
+                        Some(TableEdit::Create(&mut create.inline))
                     } else {
                         self.inline_rename
                             .as_mut()
@@ -2993,7 +3033,10 @@ impl FileRskApp {
             self.go_up_remote();
         }
         if create_dir {
-            self.open_create_dir_dialog(PaneKind::Remote);
+            self.open_create_inline(PaneKind::Remote, true);
+        }
+        if create_file {
+            self.open_create_inline(PaneKind::Remote, false);
         }
         if let Some(recent) = recent_click {
             self.connect_recent(&recent);
@@ -3751,6 +3794,33 @@ fn permission_row(
         }
     }
     ui.end_row();
+}
+
+fn queue_metrics(queue: &[QueueRow]) -> (usize, usize, u64, u64) {
+    let active = queue
+        .iter()
+        .filter(|row| row.state == TransferState::Running)
+        .count();
+    let pending = queue
+        .iter()
+        .filter(|row| {
+            matches!(
+                row.state,
+                TransferState::Queued | TransferState::WaitingSlot
+            )
+        })
+        .count();
+    let up = queue
+        .iter()
+        .filter(|row| row.direction == "upload")
+        .map(|row| row.bytes_per_second)
+        .sum();
+    let down = queue
+        .iter()
+        .filter(|row| row.direction == "download")
+        .map(|row| row.bytes_per_second)
+        .sum();
+    (active, pending, up, down)
 }
 
 fn validate_entry_name(raw: &str, local: bool) -> Result<&str, &'static str> {

@@ -583,9 +583,10 @@ pub struct InlineRename {
     pub focus_pending: bool,
 }
 
-/// Estado da criação inline de nova pasta diretamente no topo da tabela.
+/// Estado da criação inline de nova pasta ou arquivo diretamente no topo da tabela.
 #[derive(Clone, Debug)]
-pub struct InlineCreateDir {
+pub struct InlineCreate {
+    pub is_dir: bool,
     pub text: String,
     pub focus_pending: bool,
 }
@@ -593,7 +594,7 @@ pub struct InlineCreateDir {
 /// Edição inline ativa na tabela.
 pub enum TableEdit<'a> {
     Rename(&'a mut InlineRename),
-    CreateDir(&'a mut InlineCreateDir),
+    Create(&'a mut InlineCreate),
 }
 
 /// Ação disparada por um menu de contexto da tabela.
@@ -606,6 +607,7 @@ pub enum TableCommand {
     Rename,
     Delete,
     CreateDir,
+    CreateFile,
     Properties,
     CopyName,
     SelectAll,
@@ -638,8 +640,8 @@ pub enum TableEvent {
     },
     RenameCommit,
     RenameCancel,
-    CreateDirCommit,
-    CreateDirCancel,
+    CreateCommit,
+    CreateCancel,
     Sort(SortKey),
     Command {
         view: usize,
@@ -687,7 +689,7 @@ pub fn draw_table<E: DirRow>(
     let mut event: Option<TableEvent> = None;
     let mut sort_click: Option<SortKey> = None;
     let mut hovered_dir: Option<usize> = None;
-    let create_offset = usize::from(matches!(ctx.inline_edit, Some(TableEdit::CreateDir(_))));
+    let create_offset = usize::from(matches!(ctx.inline_edit, Some(TableEdit::Create(_))));
     let rows = model.view().len() + create_offset;
     // `height` é a caixa total do painel reservada para a tabela: o cabeçalho e a linha
     // separadora cabem dentro dela, e o corpo rola no que sobrar. O corpo é arredondado para
@@ -739,12 +741,16 @@ pub fn draw_table<E: DirRow>(
                     row.set_selected(true);
                     row.col(|ui| {
                         ui.horizontal(|ui| {
-                            crate::widgets::kind_icon(ui, theme, true);
-                            if let Some(TableEdit::CreateDir(create)) = ctx.inline_edit.as_mut() {
+                            if let Some(TableEdit::Create(create)) = ctx.inline_edit.as_mut() {
+                                crate::widgets::kind_icon(ui, theme, create.is_dir);
+                                let hint = if create.is_dir {
+                                    "Nome da pasta"
+                                } else {
+                                    "Nome do arquivo (ex: application.yml)"
+                                };
                                 let edit = ui.add_sized(
                                     [ui.available_width(), crate::theme::Theme::ROW_HEIGHT - 4.0],
-                                    egui::TextEdit::singleline(&mut create.text)
-                                        .hint_text("Nome da pasta"),
+                                    egui::TextEdit::singleline(&mut create.text).hint_text(hint),
                                 );
                                 if create.focus_pending {
                                     edit.request_focus();
@@ -753,9 +759,9 @@ pub fn draw_table<E: DirRow>(
                                 let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
                                 let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
                                 if escape {
-                                    event = Some(TableEvent::CreateDirCancel);
+                                    event = Some(TableEvent::CreateCancel);
                                 } else if enter || edit.lost_focus() {
-                                    event = Some(TableEvent::CreateDirCommit);
+                                    event = Some(TableEvent::CreateCommit);
                                 }
                             }
                         });
@@ -925,6 +931,13 @@ pub fn draw_table<E: DirRow>(
                         event = Some(TableEvent::Command {
                             view,
                             command: TableCommand::CreateDir,
+                        });
+                        ui.close();
+                    }
+                    if ui.button("Novo arquivo…").clicked() {
+                        event = Some(TableEvent::Command {
+                            view,
+                            command: TableCommand::CreateFile,
                         });
                         ui.close();
                     }
