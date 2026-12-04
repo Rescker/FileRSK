@@ -93,10 +93,16 @@ fn extract_location_tag(headers: &str) -> Option<(String, String)> {
         let tag = url.strip_prefix(RELEASE_TAG_PREFIX)?;
         let version = tag.trim().trim_start_matches(['v', 'V']);
         if parse_semver(version).is_some() {
-            return Some((version.to_owned(), url.to_owned()));
+            return Some((version.to_owned(), installer_download_url(version)));
         }
     }
     None
+}
+
+fn installer_download_url(version: &str) -> String {
+    format!(
+        "https://github.com/Rescker/FileRSK/releases/download/v{version}/FileRSK-Setup-{version}.exe"
+    )
 }
 
 fn is_newer(remote: &str, current: &str) -> bool {
@@ -137,7 +143,8 @@ mod tests {
             extracted,
             Some((
                 "1.0.4".to_owned(),
-                "https://github.com/Rescker/FileRSK/releases/tag/v1.0.4".to_owned()
+                "https://github.com/Rescker/FileRSK/releases/download/v1.0.4/FileRSK-Setup-1.0.4.exe"
+                    .to_owned()
             ))
         );
     }
