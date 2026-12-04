@@ -10,6 +10,13 @@ use std::path::{Path, PathBuf};
 
 /// Evento recebido do `IDropTarget` nativo do sistema operacional.
 #[derive(Debug)]
+#[cfg_attr(
+    not(target_os = "windows"),
+    expect(
+        dead_code,
+        reason = "variantes construídas apenas pelo IDropTarget no Windows"
+    )
+)]
 pub enum OsDropEvent {
     Hover(eframe::egui::Pos2),
     Leave,
@@ -40,6 +47,13 @@ impl OsDropReceiver {
     }
 
     /// Drena todos os eventos pendentes sem bloquear a UI.
+    #[cfg_attr(
+        not(target_os = "windows"),
+        expect(
+            clippy::unused_self,
+            reason = "mantém assinatura uniforme com a implementação Windows"
+        )
+    )]
     pub fn drain(&self) -> Vec<OsDropEvent> {
         #[cfg(target_os = "windows")]
         {
