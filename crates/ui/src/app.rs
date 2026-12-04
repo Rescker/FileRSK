@@ -1343,11 +1343,36 @@ impl FileRskApp {
                 if widgets::ghost_button(ui, tr(lang, "Desconectar", "Disconnect")).clicked() {
                     self.handle.send(Command::Disconnect);
                 }
-                if widgets::ghost_button(ui, tr(lang, "Salvar servidor", "Save server")).clicked() {
+                if !self.is_current_server_saved()
+                    && widgets::ghost_button(ui, tr(lang, "Salvar servidor", "Save server"))
+                        .clicked()
+                {
                     self.open_save_dialog();
                 }
             });
         });
+    }
+
+    fn is_current_server_saved(&self) -> bool {
+        let username = self.form.username.trim();
+        let form_user = if username.is_empty() {
+            None
+        } else {
+            Some(username)
+        };
+        let host = self.form.host.trim();
+        let port = self
+            .form
+            .port
+            .trim()
+            .parse::<u16>()
+            .unwrap_or_else(|_| self.form.protocol.default_port());
+        self.sites.iter().any(|saved| {
+            saved.host == host
+                && saved.port == port
+                && saved.protocol == self.form.protocol
+                && saved.username.as_deref() == form_user
+        })
     }
 
     fn draw_status(&mut self, ui: &mut egui::Ui) {
@@ -1687,15 +1712,42 @@ impl FileRskApp {
                                     } else if matches!(
                                         item.state,
                                         TransferState::Paused | TransferState::Failed
+                                    ) {
+                                        if widgets::icon_button(
+                                            ui,
+                                            theme,
+                                            crate::icons::PLAY,
+                                            tr(lang, "Retomar", "Resume"),
+                                        )
+                                        .clicked()
+                                        {
+                                            actions.push((2, item.id));
+                                        }
+                                        if item.state == TransferState::Paused
+                                            && widgets::icon_button(
+                                                ui,
+                                                theme,
+                                                crate::icons::X,
+                                                tr(lang, "Cancelar", "Cancel"),
+                                            )
+                                            .clicked()
+                                        {
+                                            actions.push((1, item.id));
+                                        }
+                                    } else if matches!(
+                                        item.state,
+                                        TransferState::Queued
+                                            | TransferState::WaitingSlot
+                                            | TransferState::RetryWait
                                     ) && widgets::icon_button(
                                         ui,
                                         theme,
-                                        crate::icons::PLAY,
-                                        tr(lang, "Retomar", "Resume"),
+                                        crate::icons::X,
+                                        tr(lang, "Cancelar", "Cancel"),
                                     )
                                     .clicked()
                                     {
-                                        actions.push((2, item.id));
+                                        actions.push((1, item.id));
                                     }
                                     if item.state.is_terminal()
                                         && widgets::icon_button(

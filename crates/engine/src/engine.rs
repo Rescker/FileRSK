@@ -545,9 +545,26 @@ impl Engine {
             let mut paused = self.shared.paused.lock();
             paused.insert(item_id, CancellationToken::new());
         }
-        let cancels = self.shared.cancels.lock();
-        if let Some(token) = cancels.get(&item_id) {
+        let token = {
+            let cancels = self.shared.cancels.lock();
+            cancels.get(&item_id).cloned()
+        };
+        if let Some(token) = token {
             token.cancel();
+            return;
+        }
+        if !pause
+            && let Ok(items) = tokio::task::block_in_place(|| self.shared.store.items())
+            && let Some(mut item) = items.into_iter().find(|item| item.id == item_id)
+            && !item.state.is_terminal()
+        {
+            item.state = TransferState::Cancelled;
+            item.attempt_id = None;
+            item.updated_at = now();
+            if self.shared.store.update_item(&item).is_ok() {
+                self.emit_state(&item);
+                self.emit(EngineEvent::QueueChanged);
+            }
         }
     }
 
