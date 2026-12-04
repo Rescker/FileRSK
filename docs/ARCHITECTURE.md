@@ -161,6 +161,7 @@ pub enum Command {
     Navigate { pane: Pane, path: RemotePath },
     ListDir { session: SessionId, path: RemotePath, generation: u64 },
     CreateDir(RemotePath),
+    CreateFile(RemotePath),
     Rename { from: RemotePath, to: RemotePath },
     MoveRemote { items: Vec<RemotePath>, target_dir: RemotePath },
     DeleteRemote { items: Vec<(RemotePath, bool)> },
