@@ -101,16 +101,16 @@ fn init_logging(paths: &AppPaths) -> Option<tracing_appender::non_blocking::Work
 /// processo morre, um encerramento abrupto **não** deixa lock órfão — ao contrário de
 /// `create_new`, que quebrava o app após um `taskkill /F`.
 fn acquire_lock(data_dir: &std::path::Path) -> std::io::Result<LockFile> {
-    use std::os::windows::fs::OpenOptionsExt;
-
     std::fs::create_dir_all(data_dir)?;
     let path: PathBuf = data_dir.join("filersk.lock");
-    let file = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .share_mode(0)
-        .open(&path)?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(false);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        opts.share_mode(0);
+    }
+    let file = opts.open(&path)?;
     Ok(LockFile { path, _file: file })
 }
 
