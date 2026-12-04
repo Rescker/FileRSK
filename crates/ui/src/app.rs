@@ -243,6 +243,7 @@ pub struct FileRskApp {
     target_dark: bool,
     theme_blend: f32,
     lang: Lang,
+    file_icons: crate::icons::FileIconCache,
     logo_dark: egui::TextureHandle,
     logo_light: egui::TextureHandle,
     local: LocalPane,
@@ -313,6 +314,7 @@ impl FileRskApp {
             target_dark: prefs.dark,
             theme_blend: if prefs.dark { 1.0 } else { 0.0 },
             lang: prefs.lang,
+            file_icons: crate::icons::FileIconCache::new(),
             logo_dark: logos.0,
             logo_light: logos.1,
             local: LocalPane {
@@ -3072,6 +3074,8 @@ impl FileRskApp {
                             scroll_to_row: scroll_to,
                             cut_names,
                             can_paste: self.cut_clipboard.is_some(),
+                            file_icons: Some(&mut self.file_icons),
+                            local_dir: Some(&self.local.path),
                         },
                     );
                     event = output.event;
@@ -3464,6 +3468,8 @@ impl FileRskApp {
                             scroll_to_row: scroll_to,
                             cut_names,
                             can_paste: self.cut_clipboard.is_some() && self.connected.is_some(),
+                            file_icons: Some(&mut self.file_icons),
+                            local_dir: None,
                         },
                     );
                     event = output.event;
@@ -4143,6 +4149,7 @@ impl FileRskApp {
 impl eframe::App for FileRskApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.step_theme_fade(ui.ctx());
+        self.file_icons.poll(ui.ctx());
         self.drain_events();
         self.handle_shortcuts(ui.ctx());
 

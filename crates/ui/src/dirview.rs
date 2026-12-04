@@ -625,6 +625,8 @@ pub struct TableContext<'a> {
     pub scroll_to_row: Option<usize>,
     pub cut_names: Option<&'a BTreeSet<String>>,
     pub can_paste: bool,
+    pub file_icons: Option<&'a mut crate::icons::FileIconCache>,
+    pub local_dir: Option<&'a std::path::Path>,
 }
 
 /// Evento produzido pela tabela em um frame.
@@ -831,17 +833,35 @@ pub fn draw_table<E: DirRow>(
 
                     row.col(|ui| {
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            let (glyph, icon_color) = if entry.is_dir() {
-                                (crate::icons::FOLDER, theme.accent())
+                            let native_icon = if entry.is_dir() {
+                                None
                             } else {
-                                (crate::icons::FILE, theme.fg_dim())
+                                ctx.file_icons
+                                    .as_deref_mut()
+                                    .and_then(|cache| cache.icon_for(entry.name(), ctx.local_dir))
                             };
-                            let icon_color = if is_cut {
-                                icon_color.gamma_multiply(0.45)
+                            if let Some(tex_id) = native_icon {
+                                let tint = if is_cut {
+                                    egui::Color32::from_white_alpha(115)
+                                } else {
+                                    egui::Color32::WHITE
+                                };
+                                ui.add(
+                                    egui::Image::new((tex_id, egui::vec2(15.0, 15.0))).tint(tint),
+                                );
                             } else {
-                                icon_color
-                            };
-                            ui.label(egui::RichText::new(glyph).size(14.0).color(icon_color));
+                                let (glyph, icon_color) = if entry.is_dir() {
+                                    (crate::icons::FOLDER, theme.accent())
+                                } else {
+                                    (crate::icons::FILE, theme.fg_dim())
+                                };
+                                let icon_color = if is_cut {
+                                    icon_color.gamma_multiply(0.45)
+                                } else {
+                                    icon_color
+                                };
+                                ui.label(egui::RichText::new(glyph).size(14.0).color(icon_color));
+                            }
 
                             if let Some(TableEdit::Rename(rename)) = ctx.inline_edit.as_mut()
                                 && rename.view == view

@@ -17,5 +17,6 @@ egui.workspace = true
 egui_extras.workspace = true
 rfd.workspace = true
 egui-phosphor.workspace = true
+file_icon_provider.workspace = true
 natord.workspace = true
 tracing.workspace = true
