@@ -260,6 +260,7 @@ pub struct FileRskApp {
     show_queue: bool,
     show_save_site: bool,
     save_site_name: String,
+    renaming_site: Option<(SiteId, String, bool)>,
     inline_rename: Option<InlineRenameState>,
     inline_create: Option<InlineCreateState>,
     delete_dialog: Option<DeleteDialog>,
@@ -339,6 +340,7 @@ impl FileRskApp {
             show_queue: true,
             show_save_site: false,
             save_site_name: String::new(),
+            renaming_site: None,
             inline_rename: None,
             inline_create: None,
             delete_dialog: None,
@@ -421,6 +423,7 @@ impl FileRskApp {
                     self.remote.model.set_entries(entries);
                     self.remote.loading = false;
                 }
+                Event::LocalChanged => self.reload_local(),
                 Event::Queue(rows) => self.queue = rows,
                 Event::Progress {
                     item_id,
@@ -1452,51 +1455,54 @@ impl FileRskApp {
                                 return;
                             };
                             row.col(|ui| {
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(&item.name).color(theme.fg_primary()),
+                                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&item.name).color(theme.fg_primary()),
+                                        )
+                                        .truncate(),
                                     )
-                                    .truncate(),
-                                )
-                                .on_hover_text(&item.remote_path);
+                                    .on_hover_text(&item.remote_path);
+                                });
                             });
                             row.col(|ui| {
-                                ui.label(
-                                    RichText::new(direction_label(lang, item.direction))
-                                        .size(11.0)
-                                        .color(theme.fg_muted()),
-                                );
+                                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                    ui.label(
+                                        RichText::new(direction_label(lang, item.direction))
+                                            .size(11.0)
+                                            .color(theme.fg_muted()),
+                                    );
+                                });
                             });
                             row.col(|ui| {
-                                let progress = item.progress().unwrap_or(0.0);
-                                let text = match item.total {
-                                    Some(total) => format!(
-                                        "{} / {}",
-                                        filersk_domain::entry::format_size(item.bytes_done),
-                                        filersk_domain::entry::format_size(total)
-                                    ),
-                                    None => filersk_domain::entry::format_size(item.bytes_done),
-                                };
-                                ui.add(
-                                    egui::ProgressBar::new(progress)
-                                        .desired_width(ui.available_width() - 4.0)
-                                        .fill(widgets::state_color(theme, item.state))
-                                        .corner_radius(CornerRadius::same(4))
-                                        .text(RichText::new(text).size(10.5)),
-                                );
+                                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                    draw_queue_progress(ui, theme, item);
+                                });
                             });
                             row.col(|ui| {
-                                ui.label(
-                                    RichText::new(format!(
-                                        "{}/s",
-                                        filersk_domain::entry::format_size(item.bytes_per_second)
-                                    ))
-                                    .size(11.0)
-                                    .color(theme.fg_muted()),
-                                );
+                                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                    let speed_text = if item.state == TransferState::Running {
+                                        format!(
+                                            "{}/s",
+                                            filersk_domain::entry::format_size(
+                                                item.bytes_per_second
+                                            )
+                                        )
+                                    } else {
+                                        "—".to_owned()
+                                    };
+                                    let speed_color = if item.state == TransferState::Running {
+                                        theme.fg_muted()
+                                    } else {
+                                        theme.fg_dim()
+                                    };
+                                    ui.label(
+                                        RichText::new(speed_text).size(11.0).color(speed_color),
+                                    );
+                                });
                             });
                             row.col(|ui| {
-                                ui.horizontal(|ui| {
+                                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                                     widgets::badge(
                                         ui,
                                         widgets::state_color(theme, item.state),
@@ -1666,13 +1672,16 @@ impl FileRskApp {
         let mut open = true;
         let mut connect: Option<Site> = None;
         let mut delete: Option<SiteId> = None;
+        let mut start_rename: Option<(SiteId, String)> = None;
+        let mut commit_rename: Option<(Site, String)> = None;
+        let mut cancel_rename = false;
         let mut clear_recents = false;
 
         egui::Window::new(tr(lang, "Sites salvos", "Saved sites"))
             .open(&mut open)
             .pivot(egui::Align2::CENTER_CENTER)
             .default_pos(ui.ctx().content_rect().center())
-            .default_size([520.0, 440.0])
+            .default_size([560.0, 440.0])
             .show(ui.ctx(), |ui| {
                 if self.sites.is_empty() {
                     ui.add_space(12.0);
@@ -1697,6 +1706,10 @@ impl FileRskApp {
                     .max_height(280.0)
                     .show(ui, |ui| {
                         for site in &self.sites {
+                            let is_renaming = self
+                                .renaming_site
+                                .as_ref()
+                                .is_some_and(|(id, _, _)| *id == site.id);
                             egui::Frame::NONE
                                 .fill(theme.bg_elevated())
                                 .stroke(Stroke::new(1.0, theme.border()))
@@ -1705,11 +1718,37 @@ impl FileRskApp {
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {
                                         ui.vertical(|ui| {
-                                            ui.label(
-                                                RichText::new(&site.name)
-                                                    .strong()
-                                                    .color(theme.fg_primary()),
-                                            );
+                                            if is_renaming
+                                                && let Some((_, draft, focus_pending)) =
+                                                    self.renaming_site.as_mut()
+                                            {
+                                                let edit = ui.add_sized(
+                                                    [220.0, 26.0],
+                                                    egui::TextEdit::singleline(draft),
+                                                );
+                                                if *focus_pending {
+                                                    edit.request_focus();
+                                                    *focus_pending = false;
+                                                }
+                                                let enter =
+                                                    ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                                let escape =
+                                                    ui.input(|i| i.key_pressed(egui::Key::Escape));
+                                                if escape {
+                                                    cancel_rename = true;
+                                                } else if enter {
+                                                    commit_rename = Some((
+                                                        site.clone(),
+                                                        draft.trim().to_owned(),
+                                                    ));
+                                                }
+                                            } else {
+                                                ui.label(
+                                                    RichText::new(&site.name)
+                                                        .strong()
+                                                        .color(theme.fg_primary()),
+                                                );
+                                            }
                                             ui.label(
                                                 RichText::new(format!(
                                                     "{}:{} · {}",
@@ -1724,22 +1763,56 @@ impl FileRskApp {
                                         ui.with_layout(
                                             Layout::right_to_left(Align::Center),
                                             |ui| {
-                                                if widgets::ghost_button(
-                                                    ui,
-                                                    tr(lang, "Excluir", "Delete"),
-                                                )
-                                                .clicked()
-                                                {
-                                                    delete = Some(site.id);
-                                                }
-                                                if widgets::primary_button(
-                                                    ui,
-                                                    theme,
-                                                    tr(lang, "Conectar", "Connect"),
-                                                )
-                                                .clicked()
-                                                {
-                                                    connect = Some(site.clone());
+                                                if is_renaming {
+                                                    if widgets::ghost_button(
+                                                        ui,
+                                                        tr(lang, "Cancelar", "Cancel"),
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        cancel_rename = true;
+                                                    }
+                                                    if widgets::primary_button(
+                                                        ui,
+                                                        theme,
+                                                        tr(lang, "Salvar", "Save"),
+                                                    )
+                                                    .clicked()
+                                                        && let Some((_, draft, _)) =
+                                                            &self.renaming_site
+                                                    {
+                                                        commit_rename = Some((
+                                                            site.clone(),
+                                                            draft.trim().to_owned(),
+                                                        ));
+                                                    }
+                                                } else {
+                                                    if widgets::ghost_button(
+                                                        ui,
+                                                        tr(lang, "Excluir", "Delete"),
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        delete = Some(site.id);
+                                                    }
+                                                    if widgets::ghost_button(
+                                                        ui,
+                                                        tr(lang, "Renomear", "Rename"),
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        start_rename =
+                                                            Some((site.id, site.name.clone()));
+                                                    }
+                                                    if widgets::primary_button(
+                                                        ui,
+                                                        theme,
+                                                        tr(lang, "Conectar", "Connect"),
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        connect = Some(site.clone());
+                                                    }
                                                 }
                                             },
                                         );
@@ -1751,6 +1824,23 @@ impl FileRskApp {
 
                 self.recents_footer(ui, &mut clear_recents);
             });
+
+        if let Some((id, name)) = start_rename {
+            self.renaming_site = Some((id, name, true));
+        }
+        if let Some((mut site, new_name)) = commit_rename {
+            if !new_name.is_empty() {
+                site.name = new_name;
+                self.handle.send(Command::SaveSite {
+                    site,
+                    password: None,
+                });
+            }
+            self.renaming_site = None;
+        }
+        if cancel_rename || !open {
+            self.renaming_site = None;
+        }
 
         if let Some(site) = connect {
             self.connect_saved(site);
@@ -4235,6 +4325,86 @@ fn protocol_label(lang: Lang, protocol: filersk_domain::Protocol) -> &'static st
         filersk_domain::Protocol::Ftp => "FTP",
         filersk_domain::Protocol::FtpsExplicit => tr(lang, "FTPS explícito", "FTPS explicit"),
         filersk_domain::Protocol::FtpsImplicit => tr(lang, "FTPS implícito", "FTPS implicit"),
+    }
+}
+
+fn draw_queue_progress(ui: &mut egui::Ui, theme: Theme, item: &filersk_app::QueueRow) {
+    let completed = item.state == TransferState::Completed;
+    let fraction = if completed {
+        1.0
+    } else {
+        item.progress().unwrap_or(0.0).clamp(0.0, 1.0)
+    };
+    let done_bytes = if completed {
+        item.total.unwrap_or(item.bytes_done)
+    } else {
+        item.bytes_done
+    };
+    let size_text = match item.total {
+        Some(total) => format!(
+            "{} / {}",
+            filersk_domain::entry::format_size(done_bytes),
+            filersk_domain::entry::format_size(total)
+        ),
+        None => filersk_domain::entry::format_size(done_bytes),
+    };
+    let pct_text = if completed || item.total.is_some() {
+        format!("{}%", (fraction * 100.0).round() as u32)
+    } else {
+        "—".to_owned()
+    };
+
+    let width = (ui.available_width() - 8.0).max(60.0);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 22.0), egui::Sense::hover());
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+
+    let painter = ui.painter();
+    let label_color = if item.state == TransferState::Queued {
+        theme.fg_muted()
+    } else {
+        theme.fg_primary()
+    };
+    let pct_color = if item.state == TransferState::Queued {
+        theme.fg_dim()
+    } else {
+        widgets::state_color(theme, item.state)
+    };
+
+    let font = egui::FontId::proportional(10.5);
+    painter.text(
+        egui::pos2(rect.left(), rect.top() + 1.0),
+        egui::Align2::LEFT_TOP,
+        size_text,
+        font.clone(),
+        label_color,
+    );
+    painter.text(
+        egui::pos2(rect.right(), rect.top() + 1.0),
+        egui::Align2::RIGHT_TOP,
+        pct_text,
+        font,
+        pct_color,
+    );
+
+    let bar_rect = egui::Rect::from_min_max(
+        egui::pos2(rect.left(), rect.bottom() - 5.0),
+        egui::pos2(rect.right(), rect.bottom()),
+    );
+    let radius = CornerRadius::same(3);
+    painter.rect_filled(bar_rect, radius, theme.bg_input());
+    painter.rect_stroke(
+        bar_rect,
+        radius,
+        Stroke::new(0.75, theme.border()),
+        egui::StrokeKind::Inside,
+    );
+    if fraction > 0.0 {
+        let fill_w = (bar_rect.width() * fraction).clamp(5.0, bar_rect.width());
+        let fill_rect =
+            egui::Rect::from_min_size(bar_rect.min, egui::vec2(fill_w, bar_rect.height()));
+        painter.rect_filled(fill_rect, radius, widgets::state_color(theme, item.state));
     }
 }
 

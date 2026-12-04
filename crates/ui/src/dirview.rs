@@ -821,7 +821,7 @@ pub fn draw_table<E: DirRow>(
                 };
 
                 row.col(|ui| {
-                    ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         let (glyph, icon_color) = if entry.is_dir() {
                             (crate::icons::FOLDER, theme.accent())
                         } else {
@@ -859,24 +859,28 @@ pub fn draw_table<E: DirRow>(
                     });
                 });
                 row.col(|ui| {
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(entry.size_text())
-                                .size(12.0)
-                                .color(fg_muted),
-                        )
-                        .truncate(),
-                    );
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(entry.size_text())
+                                    .size(12.0)
+                                    .color(fg_muted),
+                            )
+                            .truncate(),
+                        );
+                    });
                 });
                 row.col(|ui| {
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(entry.date_text())
-                                .size(12.0)
-                                .color(fg_muted),
-                        )
-                        .truncate(),
-                    );
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(entry.date_text())
+                                    .size(12.0)
+                                    .color(fg_muted),
+                            )
+                            .truncate(),
+                        );
+                    });
                 });
 
                 let response = row.response();
