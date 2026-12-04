@@ -204,14 +204,27 @@ pub fn format_size(bytes: u64) -> String {
     format!("{} {}", text.replace('.', ","), unit_label)
 }
 
-/// Formata timestamp Unix (segundos) como `DD/MM/AAAA HH:MM`, em UTC.
+/// Formata timestamp Unix (segundos) como `DD/MM/AAAA HH:MM` no fuso horário local.
 #[must_use]
 pub fn format_timestamp(seconds: Option<i64>) -> String {
     let Some(seconds) = seconds else {
         return String::new();
     };
-    let days = seconds.div_euclid(86_400);
-    let secs_of_day = seconds.rem_euclid(86_400);
+    let offset = jiff::Timestamp::from_second(seconds).map_or(0, |ts| {
+        i64::from(jiff::tz::TimeZone::system().to_offset(ts).seconds())
+    });
+    format_timestamp_with_offset(Some(seconds), offset)
+}
+
+/// Formata timestamp Unix (segundos) como `DD/MM/AAAA HH:MM` aplicando um deslocamento fixo em segundos.
+#[must_use]
+pub fn format_timestamp_with_offset(seconds: Option<i64>, offset_seconds: i64) -> String {
+    let Some(seconds) = seconds else {
+        return String::new();
+    };
+    let adjusted = seconds.saturating_add(offset_seconds);
+    let days = adjusted.div_euclid(86_400);
+    let secs_of_day = adjusted.rem_euclid(86_400);
     let (year, month, day) = civil_from_days(days);
     let hour = secs_of_day / 3600;
     let minute = (secs_of_day % 3600) / 60;
@@ -303,9 +316,18 @@ mod tests {
 
     #[test]
     fn timestamp_formatting() {
-        assert_eq!(format_timestamp(Some(0)), "01/01/1970 00:00");
+        assert_eq!(format_timestamp_with_offset(Some(0), 0), "01/01/1970 00:00");
+        assert_eq!(format_timestamp_with_offset(None, 0), "");
         assert_eq!(format_timestamp(None), "");
         // 2026-12-03T14:22:00Z
-        assert_eq!(format_timestamp(Some(1_796_307_720)), "03/12/2026 14:22");
+        assert_eq!(
+            format_timestamp_with_offset(Some(1_796_307_720), 0),
+            "03/12/2026 14:22"
+        );
+        // 2026-12-04T01:11:00Z em BRT (-03:00 = -10800 s) -> 03/12/2026 22:11
+        assert_eq!(
+            format_timestamp_with_offset(Some(1_796_346_660), -10_800),
+            "03/12/2026 22:11"
+        );
     }
 }

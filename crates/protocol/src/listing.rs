@@ -106,6 +106,7 @@ fn parse_mlsd_line(line: &str, dir: &RemotePath) -> Option<Entry> {
     let mut kind = EntryKind::File;
     let mut size = 0_u64;
     let mut modified = None;
+    let mut permissions = None;
 
     for fact in facts.split(';') {
         let fact = fact.trim();
@@ -124,12 +125,15 @@ fn parse_mlsd_line(line: &str, dir: &RemotePath) -> Option<Entry> {
             }
             "size" => size = value.parse().unwrap_or(0),
             "modify" => modified = parse_mlsx_time(value),
+            "unix.mode" => permissions = u32::from_str_radix(value.trim(), 8).ok(),
             _ => {}
         }
     }
 
     let path = dir.join(name).ok()?;
-    Some(Entry::new(Arc::from(name), path, kind, size, modified))
+    let mut entry = Entry::new(Arc::from(name), path, kind, size, modified);
+    entry.permissions = permissions;
+    Some(entry)
 }
 
 fn looks_like_dos(line: &str) -> bool {
