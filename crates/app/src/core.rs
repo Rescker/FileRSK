@@ -184,6 +184,19 @@ async fn run(
     core.emit_sites();
     core.emit_recents();
 
+    {
+        let events_tx = core.events.clone();
+        let repaint_cb = Arc::clone(&core.repaint);
+        tokio::spawn(async move {
+            if let Some((version, url)) =
+                crate::updater::check_latest_release(env!("CARGO_PKG_VERSION")).await
+            {
+                let _ = events_tx.send(Event::UpdateAvailable { version, url });
+                (repaint_cb)();
+            }
+        });
+    }
+
     loop {
         tokio::select! {
             command = commands.recv() => {

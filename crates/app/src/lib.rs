@@ -15,6 +15,7 @@
 
 mod core;
 mod events;
+mod updater;
 
 pub use core::{AppHandle, AppPaths, Config, load_password as core_password};
 pub use events::{Command, Event, LogLevel, QueueRow};

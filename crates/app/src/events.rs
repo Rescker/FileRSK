@@ -86,6 +86,10 @@ pub enum Event {
     },
     Sites(Vec<Site>),
     Recents(Vec<RecentConnection>),
+    UpdateAvailable {
+        version: String,
+        url: String,
+    },
     Error(String),
 }
 
