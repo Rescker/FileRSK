@@ -11,6 +11,7 @@ pub enum Protocol {
     Ftp,
     FtpsExplicit,
     FtpsImplicit,
+    Sftp,
 }
 
 impl Protocol {
@@ -19,6 +20,7 @@ impl Protocol {
         match self {
             Self::Ftp | Self::FtpsExplicit => 21,
             Self::FtpsImplicit => 990,
+            Self::Sftp => 22,
         }
     }
 
@@ -28,6 +30,7 @@ impl Protocol {
             Self::Ftp => "ftp",
             Self::FtpsExplicit => "ftps_explicit",
             Self::FtpsImplicit => "ftps_implicit",
+            Self::Sftp => "sftp",
         }
     }
 
@@ -37,6 +40,7 @@ impl Protocol {
             "ftp" => Ok(Self::Ftp),
             "ftps_explicit" => Ok(Self::FtpsExplicit),
             "ftps_implicit" => Ok(Self::FtpsImplicit),
+            "sftp" => Ok(Self::Sftp),
             _ => Err(DomainError::InvalidRemotePath {
                 reason: "protocolo desconhecido",
             }),
@@ -46,6 +50,11 @@ impl Protocol {
     #[must_use]
     pub const fn is_tls(self) -> bool {
         matches!(self, Self::FtpsExplicit | Self::FtpsImplicit)
+    }
+
+    #[must_use]
+    pub const fn is_sftp(self) -> bool {
+        matches!(self, Self::Sftp)
     }
 }
 
@@ -197,6 +206,7 @@ mod tests {
         assert_eq!(Protocol::Ftp.default_port(), 21);
         assert_eq!(Protocol::FtpsExplicit.default_port(), 21);
         assert_eq!(Protocol::FtpsImplicit.default_port(), 990);
+        assert_eq!(Protocol::Sftp.default_port(), 22);
     }
 
     #[test]
@@ -222,9 +232,10 @@ mod tests {
             Protocol::Ftp,
             Protocol::FtpsExplicit,
             Protocol::FtpsImplicit,
+            Protocol::Sftp,
         ] {
             assert_eq!(Protocol::parse(p.as_str()).expect("válido"), p);
         }
-        assert!(Protocol::parse("sftp").is_err());
+        assert!(Protocol::parse("unknown").is_err());
     }
 }

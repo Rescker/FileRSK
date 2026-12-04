@@ -19,6 +19,7 @@ use tracing::{debug, instrument, warn};
 
 use crate::error::{ErrorClass, ProtocolError, Result};
 use crate::listing;
+use crate::sftp::SftpTransport;
 
 /// Tamanho do buffer de transferência: grande o bastante para saturar o link, pequeno o
 /// bastante para não inflar a memória de vários workers.
@@ -112,6 +113,7 @@ impl Capabilities {
 enum Inner {
     Plain(AsyncFtpStream),
     Tls(AsyncRustlsFtpStream),
+    Sftp(Box<SftpTransport>),
 }
 
 /// Sessão autenticada e pronta para operar.
@@ -182,16 +184,32 @@ impl FtpSession {
                     .await?;
                 Inner::Plain(stream)
             }
+            Protocol::Sftp => {
+                let transport = SftpTransport::connect(&config).await?;
+                Inner::Sftp(Box::new(transport))
+            }
         };
 
+        let is_sftp = matches!(inner, Inner::Sftp(_));
         let mut session = Self {
             inner,
             config,
-            capabilities: Capabilities::default(),
+            capabilities: if is_sftp {
+                Capabilities {
+                    mlsd: true,
+                    epsv: false,
+                    rest_stream: true,
+                    utf8: true,
+                    mfmt: false,
+                    size: true,
+                }
+            } else {
+                Capabilities::default()
+            },
             cwd: RemotePath::root(),
         };
 
-        if let Err(error) = session.apply_capabilities().await {
+        if !is_sftp && let Err(error) = session.apply_capabilities().await {
             warn!(%error, "falha ao negociar capacidades; seguindo com padrões");
         }
 
@@ -240,6 +258,7 @@ impl FtpSession {
         match &mut self.inner {
             Inner::Plain(stream) => stream.set_mode(mode),
             Inner::Tls(stream) => stream.set_mode(mode),
+            Inner::Sftp(_) => {}
         }
     }
 
@@ -248,6 +267,7 @@ impl FtpSession {
         match &mut self.inner {
             Inner::Plain(stream) => op_feat(stream).await,
             Inner::Tls(stream) => op_feat(stream).await,
+            Inner::Sftp(_) => Ok(HashMap::new()),
         }
     }
 
@@ -255,6 +275,7 @@ impl FtpSession {
         match &mut self.inner {
             Inner::Plain(stream) => op_opts(stream).await,
             Inner::Tls(stream) => op_opts(stream).await,
+            Inner::Sftp(_) => Ok(()),
         }
     }
 
@@ -263,6 +284,7 @@ impl FtpSession {
         match &mut self.inner {
             Inner::Plain(stream) => op_binary(stream).await,
             Inner::Tls(stream) => op_binary(stream).await,
+            Inner::Sftp(_) => Ok(()),
         }
     }
 
@@ -281,12 +303,16 @@ impl FtpSession {
     /// Lista um diretório, preferindo `MLSD` e caindo para `LIST`.
     #[instrument(skip(self), fields(path = %path))]
     pub async fn list(&mut self, path: &RemotePath) -> Result<Vec<Entry>> {
+        if let Inner::Sftp(transport) = &self.inner {
+            return transport.list(path).await;
+        }
         let path_text = path.as_str().to_owned();
 
         if self.capabilities.mlsd {
             let result = match &mut self.inner {
                 Inner::Plain(stream) => op_mlsd(stream, &path_text).await,
                 Inner::Tls(stream) => op_mlsd(stream, &path_text).await,
+                Inner::Sftp(_) => unreachable!(),
             };
             match result {
                 Ok(lines) => {
@@ -303,6 +329,7 @@ impl FtpSession {
         let lines = match &mut self.inner {
             Inner::Plain(stream) => op_list(stream, &path_text).await,
             Inner::Tls(stream) => op_list(stream, &path_text).await,
+            Inner::Sftp(_) => unreachable!(),
         }?;
         Ok(listing::parse_list(&lines, path))
     }
@@ -313,6 +340,7 @@ impl FtpSession {
         match &mut self.inner {
             Inner::Plain(stream) => op_cwd(stream, &path_text).await,
             Inner::Tls(stream) => op_cwd(stream, &path_text).await,
+            Inner::Sftp(transport) => transport.check_dir(path).await,
         }?;
         self.cwd = path.clone();
         Ok(())
@@ -324,6 +352,7 @@ impl FtpSession {
         match &mut self.inner {
             Inner::Plain(stream) => op_size(stream, &path_text).await,
             Inner::Tls(stream) => op_size(stream, &path_text).await,
+            Inner::Sftp(transport) => transport.size(path).await,
         }
     }
 
@@ -333,6 +362,7 @@ impl FtpSession {
         match &mut self.inner {
             Inner::Plain(stream) => op_mkdir(stream, &path_text).await,
             Inner::Tls(stream) => op_mkdir(stream, &path_text).await,
+            Inner::Sftp(transport) => transport.create_dir(path).await,
         }
     }
 
@@ -342,6 +372,7 @@ impl FtpSession {
         match &mut self.inner {
             Inner::Plain(stream) => op_rmdir(stream, &path_text).await,
             Inner::Tls(stream) => op_rmdir(stream, &path_text).await,
+            Inner::Sftp(transport) => transport.remove_dir(path).await,
         }
     }
 
@@ -351,6 +382,7 @@ impl FtpSession {
         match &mut self.inner {
             Inner::Plain(stream) => op_rm(stream, &path_text).await,
             Inner::Tls(stream) => op_rm(stream, &path_text).await,
+            Inner::Sftp(transport) => transport.remove_file(path).await,
         }
     }
 
@@ -361,6 +393,7 @@ impl FtpSession {
         match &mut self.inner {
             Inner::Plain(stream) => op_rename(stream, &from_text, &to_text).await,
             Inner::Tls(stream) => op_rename(stream, &from_text, &to_text).await,
+            Inner::Sftp(transport) => transport.rename(from, to).await,
         }
     }
 
@@ -370,6 +403,7 @@ impl FtpSession {
         match &mut self.inner {
             Inner::Plain(stream) => op_create_empty_file(stream, &path_text).await,
             Inner::Tls(stream) => op_create_empty_file(stream, &path_text).await,
+            Inner::Sftp(transport) => transport.create_empty_file(path).await,
         }
     }
 
@@ -384,6 +418,7 @@ impl FtpSession {
         match &mut self.inner {
             Inner::Plain(stream) => op_site(stream, &command).await,
             Inner::Tls(stream) => op_site(stream, &command).await,
+            Inner::Sftp(transport) => transport.chmod(path, mode).await,
         }
     }
 
@@ -392,6 +427,7 @@ impl FtpSession {
         match &mut self.inner {
             Inner::Plain(stream) => op_noop(stream).await,
             Inner::Tls(stream) => op_noop(stream).await,
+            Inner::Sftp(transport) => transport.keepalive().await,
         }
     }
 
@@ -415,6 +451,11 @@ impl FtpSession {
             Inner::Tls(stream) => {
                 op_download(stream, remote, local, offset, rest, cancel, progress).await
             }
+            Inner::Sftp(transport) => {
+                transport
+                    .download(remote, local, offset, cancel, progress)
+                    .await
+            }
         }
     }
 
@@ -436,6 +477,11 @@ impl FtpSession {
             Inner::Tls(stream) => {
                 op_upload(stream, local, remote, offset, rest, cancel, progress).await
             }
+            Inner::Sftp(transport) => {
+                transport
+                    .upload(local, remote, offset, cancel, progress)
+                    .await
+            }
         }
     }
 
@@ -444,6 +490,7 @@ impl FtpSession {
         match self.inner {
             Inner::Plain(stream) => op_quit(stream).await,
             Inner::Tls(stream) => op_quit(stream).await,
+            Inner::Sftp(transport) => transport.quit().await,
         }
     }
 }

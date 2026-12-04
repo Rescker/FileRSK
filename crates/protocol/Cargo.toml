@@ -17,6 +17,8 @@ tokio-util.workspace = true
 tokio-rustls.workspace = true
 tracing.workspace = true
 suppaftp = { workspace = true, features = ["deprecated"] }
+russh.workspace = true
+russh-sftp.workspace = true
 rustls.workspace = true
 rustls-platform-verifier.workspace = true
 

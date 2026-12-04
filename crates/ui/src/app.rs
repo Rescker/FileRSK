@@ -1288,6 +1288,7 @@ impl FileRskApp {
             if widgets::icon_button(ui, theme, eye, tip).clicked() {
                 self.form.show_password = !self.form.show_password;
             }
+            let prev_protocol = self.form.protocol;
             egui::ComboBox::from_id_salt("protocol")
                 .width(136.0)
                 .selected_text(protocol_label(lang, self.form.protocol))
@@ -1307,7 +1308,17 @@ impl FileRskApp {
                         filersk_domain::Protocol::FtpsImplicit,
                         tr(lang, "FTPS implícito", "FTPS implicit"),
                     );
+                    ui.selectable_value(
+                        &mut self.form.protocol,
+                        filersk_domain::Protocol::Sftp,
+                        "SFTP (SSH)",
+                    );
                 });
+            if self.form.protocol != prev_protocol
+                && self.form.port.trim() == prev_protocol.default_port().to_string()
+            {
+                self.form.port = self.form.protocol.default_port().to_string();
+            }
             if widgets::primary_button(ui, theme, tr(lang, "Conectar", "Connect")).clicked() {
                 self.connect();
             }
@@ -4671,6 +4682,7 @@ fn protocol_label(lang: Lang, protocol: filersk_domain::Protocol) -> &'static st
         filersk_domain::Protocol::Ftp => "FTP",
         filersk_domain::Protocol::FtpsExplicit => tr(lang, "FTPS explícito", "FTPS explicit"),
         filersk_domain::Protocol::FtpsImplicit => tr(lang, "FTPS implícito", "FTPS implicit"),
+        filersk_domain::Protocol::Sftp => "SFTP",
     }
 }
 

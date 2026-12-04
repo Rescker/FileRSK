@@ -16,6 +16,7 @@
 pub mod client;
 pub mod error;
 pub mod listing;
+mod sftp;
 
 pub use client::{FtpSession, SessionConfig};
 pub use error::{ErrorClass, ProtocolError, Result};

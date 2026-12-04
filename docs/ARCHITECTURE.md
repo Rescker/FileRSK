@@ -850,6 +850,20 @@ Template:
 - **Alternativas:** MSI/WiX (mais complexo para MVP), apenas zip portátil (sem atalho nem
   desinstalador).
 
+### ADR-017 — Suporte a SFTP via `russh` + `russh-sftp`
+- **Status:** aceito (2026-12-04)
+- **Contexto:** o usuário solicitou suporte ao protocolo SFTP (SSH File Transfer Protocol, porta 22),
+  originalmente previsto para v2 no escopo do produto.
+- **Decisão:** adotar `russh` (`default-features = false, features = ["ring", "rsa", "flate2"]`) +
+  `russh-sftp`, integrando-o como variante `Inner::Sftp` dentro de `FtpSession` em
+  `crates/protocol`, e adicionando `Protocol::Sftp` em `crates/domain`.
+- **Consequências:** implementação 100% Rust puro com backend criptográfico `ring` (já presente no
+  `Cargo.lock`, sem `aws-lc-rs`, sem OpenSSL e sem `libssh2` em C), compatível com
+  `x86_64-pc-windows-gnu` e `deny.toml`. `engine`, `store` e `app` operam SFTP de forma
+  transparente sem duplicar fila ou scheduler.
+- **Alternativas:** `ssh2` (depende de `libssh2` em C + OpenSSL, incompatível com a política sem
+  OpenSSL), `openssh-sftp-client` (exige binário `ssh.exe` externo por sessão).
+
 ## 18. Apêndice — `Cargo.toml` de referência
 
 Versões efetivamente resolvidas em 2026-12-03. O `Cargo.lock` é a fonte de verdade; este bloco
