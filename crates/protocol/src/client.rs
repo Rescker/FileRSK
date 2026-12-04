@@ -364,6 +364,20 @@ impl FtpSession {
         }
     }
 
+    /// Altera permissões Unix no servidor (`SITE CHMOD`).
+    pub async fn chmod(&mut self, path: &RemotePath, mode: u32) -> Result<()> {
+        if mode > 0o7777 {
+            return Err(ProtocolError::Unexpected(format!(
+                "modo octal inválido: {mode:o}"
+            )));
+        }
+        let command = format!("CHMOD {mode:04o} {}", path.as_str());
+        match &mut self.inner {
+            Inner::Plain(stream) => op_site(stream, &command).await,
+            Inner::Tls(stream) => op_site(stream, &command).await,
+        }
+    }
+
     /// Envia `NOOP` para manter a sessão viva.
     pub async fn keepalive(&mut self) -> Result<()> {
         match &mut self.inner {
@@ -537,6 +551,17 @@ where
     T: TokioTlsStream + Send,
 {
     let future = stream.rename(from, to);
+    tokio::time::timeout(COMMAND_TIMEOUT, future)
+        .await
+        .map_err(|_| timeout_error())??;
+    Ok(())
+}
+
+async fn op_site<T>(stream: &mut ImplAsyncFtpStream<T>, command: &str) -> Result<()>
+where
+    T: TokioTlsStream + Send,
+{
+    let future = stream.site(command);
     tokio::time::timeout(COMMAND_TIMEOUT, future)
         .await
         .map_err(|_| timeout_error())??;

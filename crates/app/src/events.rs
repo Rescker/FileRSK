@@ -15,6 +15,22 @@ pub enum Command {
     Disconnect,
     ListDir(RemotePath),
     ChangeDir(RemotePath),
+    CreateDir(RemotePath),
+    Rename {
+        from: RemotePath,
+        to: RemotePath,
+    },
+    MoveRemote {
+        items: Vec<RemotePath>,
+        target_dir: RemotePath,
+    },
+    DeleteRemote {
+        items: Vec<(RemotePath, bool)>,
+    },
+    Chmod {
+        path: RemotePath,
+        mode: u32,
+    },
     Download {
         remote: Vec<RemotePath>,
         local_dir: PathBuf,

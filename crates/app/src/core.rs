@@ -222,6 +222,13 @@ impl Core {
             } => self.connect(site, password, remote_dir).await,
             Command::Disconnect => self.disconnect().await,
             Command::ListDir(path) | Command::ChangeDir(path) => self.list_dir(path).await,
+            Command::CreateDir(path) => self.create_dir(path).await,
+            Command::Rename { from, to } => self.rename_remote(from, to).await,
+            Command::MoveRemote { items, target_dir } => {
+                self.move_remote(items, target_dir).await;
+            }
+            Command::DeleteRemote { items } => self.delete_remote(items).await,
+            Command::Chmod { path, mode } => self.chmod_remote(path, mode).await,
             Command::Download { remote, local_dir } => self.enqueue_downloads(remote, &local_dir),
             Command::Upload { local, remote_dir } => self.enqueue_uploads(local, &remote_dir),
             Command::Cancel(id) => {
@@ -347,6 +354,131 @@ impl Core {
             }
             Err(error) => {
                 self.emit(Event::Error(format!("falha ao listar {path}: {error}")));
+            }
+        }
+    }
+
+    async fn create_dir(&mut self, path: RemotePath) {
+        let Some(browser) = self.browser.as_mut() else {
+            self.emit(Event::Error("não conectado".to_owned()));
+            return;
+        };
+        let result = browser.session.create_dir(&path).await;
+        let cwd = browser.cwd.clone();
+        match result {
+            Ok(()) => {
+                self.emit(Event::Log {
+                    level: LogLevel::Info,
+                    message: format!("pasta criada: {path}"),
+                });
+                self.list_dir(cwd).await;
+            }
+            Err(error) => {
+                self.emit(Event::Error(format!(
+                    "falha ao criar pasta {path}: {error}"
+                )));
+            }
+        }
+    }
+
+    async fn rename_remote(&mut self, from: RemotePath, to: RemotePath) {
+        let Some(browser) = self.browser.as_mut() else {
+            self.emit(Event::Error("não conectado".to_owned()));
+            return;
+        };
+        let result = browser.session.rename(&from, &to).await;
+        let cwd = browser.cwd.clone();
+        match result {
+            Ok(()) => {
+                self.emit(Event::Log {
+                    level: LogLevel::Info,
+                    message: format!("renomeado: {from} → {to}"),
+                });
+                self.list_dir(cwd).await;
+            }
+            Err(error) => {
+                self.emit(Event::Error(format!("falha ao renomear {from}: {error}")));
+            }
+        }
+    }
+
+    async fn move_remote(&mut self, items: Vec<RemotePath>, target_dir: RemotePath) {
+        let Some(browser) = self.browser.as_mut() else {
+            self.emit(Event::Error("não conectado".to_owned()));
+            return;
+        };
+        let cwd = browser.cwd.clone();
+        let mut moved = 0usize;
+        for from in items {
+            let name = from.file_name();
+            if name.is_empty() {
+                continue;
+            }
+            let Ok(to) = target_dir.join(name) else {
+                continue;
+            };
+            if from == to || from == target_dir {
+                continue;
+            }
+            match browser.session.rename(&from, &to).await {
+                Ok(()) => moved += 1,
+                Err(error) => {
+                    self.emit(Event::Error(format!("falha ao mover {from}: {error}")));
+                    break;
+                }
+            }
+        }
+        if moved > 0 {
+            self.emit(Event::Log {
+                level: LogLevel::Info,
+                message: format!("{moved} item(ns) movido(s) para {target_dir}"),
+            });
+            self.list_dir(cwd).await;
+        }
+    }
+
+    async fn delete_remote(&mut self, items: Vec<(RemotePath, bool)>) {
+        let Some(browser) = self.browser.as_mut() else {
+            self.emit(Event::Error("não conectado".to_owned()));
+            return;
+        };
+        let cwd = browser.cwd.clone();
+        let mut deleted = 0usize;
+        for (path, is_dir) in items {
+            if let Err(error) = delete_remote_entry(&mut browser.session, &path, is_dir).await {
+                self.emit(Event::Error(format!("falha ao excluir {path}: {error}")));
+                break;
+            }
+            deleted += 1;
+        }
+        if deleted > 0 {
+            self.emit(Event::Log {
+                level: LogLevel::Info,
+                message: format!("{deleted} item(ns) excluído(s)"),
+            });
+            self.list_dir(cwd).await;
+        }
+    }
+
+    async fn chmod_remote(&mut self, path: RemotePath, mode: u32) {
+        let Some(browser) = self.browser.as_mut() else {
+            self.emit(Event::Error("não conectado".to_owned()));
+            return;
+        };
+        let result = browser.session.chmod(&path, mode).await;
+        let cwd = browser.cwd.clone();
+        match result {
+            Ok(()) => {
+                self.emit(Event::Log {
+                    level: LogLevel::Info,
+                    message: format!("permissões atualizadas: {path} ({mode:04o})"),
+                });
+                self.list_dir(cwd).await;
+            }
+            Err(error) => {
+                self.emit(Event::Error(format!(
+                    "falha ao alterar permissões de {path}: {error}"
+                )));
             }
         }
     }
@@ -586,6 +718,26 @@ impl Core {
             EngineEvent::QueueChanged => self.reload_queue(),
         }
     }
+}
+
+fn delete_remote_entry<'a>(
+    session: &'a mut FtpSession,
+    path: &'a RemotePath,
+    is_dir: bool,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = filersk_protocol::Result<()>> + 'a>> {
+    Box::pin(async move {
+        if !is_dir {
+            return session.remove_file(path).await;
+        }
+        if session.remove_dir(path).await.is_ok() {
+            return Ok(());
+        }
+        let entries = session.list(path).await?;
+        for entry in entries {
+            delete_remote_entry(session, &entry.path, entry.is_dir()).await?;
+        }
+        session.remove_dir(path).await
+    })
 }
 
 fn make_item(
