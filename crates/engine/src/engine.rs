@@ -61,6 +61,7 @@ pub enum LogLevel {
 }
 
 struct SiteRuntime {
+    site: Site,
     semaphore: Arc<Semaphore>,
     password: Option<String>,
 }
@@ -120,6 +121,7 @@ impl Engine {
         sites.insert(
             site.id,
             SiteRuntime {
+                site: site.clone(),
                 semaphore,
                 password,
             },
@@ -185,20 +187,19 @@ impl Engine {
                 }
             };
 
-            let Some(item) = items
-                .into_iter()
-                .find(|item| item.state == TransferState::Queued)
-            else {
+            let Some(mut item) = items.into_iter().find(|item| {
+                item.state == TransferState::Queued && !shared.cancels.lock().contains_key(&item.id)
+            }) else {
                 break;
             };
 
             if self.site_of(item.site_id).is_none() {
                 warn!(site = %item.site_id, "item órfão: site removido");
-                let mut item = item;
                 item.state = TransferState::Failed;
                 item.error_message = Some("site removido".to_owned());
                 item.updated_at = now();
                 let _ = tokio::task::block_in_place(|| shared.store.update_item(&item));
+                self.emit_state(&item);
                 continue;
             }
 
@@ -210,11 +211,11 @@ impl Engine {
             };
             let Some(runtime) = runtime else {
                 warn!(site = %item.site_id, "credenciais não registradas");
-                let mut item = item;
                 item.state = TransferState::Failed;
                 item.error_message = Some("credenciais ausentes".to_owned());
                 item.updated_at = now();
                 let _ = tokio::task::block_in_place(|| shared.store.update_item(&item));
+                self.emit_state(&item);
                 continue;
             };
 
@@ -222,12 +223,24 @@ impl Engine {
                 break;
             };
 
+            // Persiste `Checking` e registra o cancel antes de dar spawn para que a próxima
+            // iteração do loop não dispare outro worker para o mesmo item.
+            item.state = TransferState::Checking;
+            item.updated_at = now();
+            if let Err(error) = tokio::task::block_in_place(|| shared.store.update_item(&item)) {
+                error!(%error, item = %item.id, "falha ao reservar item na fila");
+                break;
+            }
+            let cancel = CancellationToken::new();
+            shared.cancels.lock().insert(item.id, cancel.clone());
+            self.emit_state(&item);
+
             shared.running.fetch_add(1, Ordering::SeqCst);
             let engine = self.clone();
             let item_id = item.id;
             shared.tasks.spawn(async move {
                 let _permit = permit;
-                engine.run_item(item).await;
+                engine.run_item(item, cancel).await;
                 engine.shared.running.fetch_sub(1, Ordering::SeqCst);
                 engine.shared.notify.notify_waiters();
                 debug!(%item_id, "worker liberado");
@@ -239,19 +252,22 @@ impl Engine {
     }
 
     fn site_of(&self, site_id: SiteId) -> Option<Site> {
+        if let Some(site) = self
+            .shared
+            .sites
+            .lock()
+            .get(&site_id)
+            .map(|runtime| runtime.site.clone())
+        {
+            return Some(site);
+        }
         let store = self.shared.store.clone();
         let sites = store.sites().ok()?;
         sites.into_iter().find(|site| site.id == site_id)
     }
 
     #[instrument(skip_all, fields(item = %item.id, direction = item.direction.as_str()))]
-    async fn run_item(&self, mut item: QueueItem) {
-        let cancel = CancellationToken::new();
-        {
-            let mut cancels = self.shared.cancels.lock();
-            cancels.insert(item.id, cancel.clone());
-        }
-
+    async fn run_item(&self, mut item: QueueItem, cancel: CancellationToken) {
         let result = self.execute(&mut item, &cancel).await;
 
         {
@@ -623,5 +639,89 @@ mod tests {
     fn part_path_without_file_name() {
         let path = part_path(Path::new(""));
         assert!(path.to_string_lossy().ends_with(".part"));
+    }
+
+    #[test]
+    fn adhoc_site_is_resolved_from_memory() {
+        let db_path =
+            std::env::temp_dir().join(format!("filersk-engine-{}.db", uuid::Uuid::new_v4()));
+        {
+            let store = StoreHandle::open(&db_path).expect("store");
+            let (tx, _rx) = mpsc::channel(8);
+            let engine = Engine::new(store, tx, 2);
+
+            let site = Site::new(
+                "Adhoc".to_owned(),
+                filersk_domain::Protocol::Ftp,
+                "100.117.229.47".to_owned(),
+            )
+            .expect("site");
+            assert!(engine.site_of(site.id).is_none());
+
+            engine.set_credentials(&site, Some("secret".to_owned()));
+            let resolved = engine.site_of(site.id);
+            assert_eq!(resolved.as_ref().map(|s| s.id), Some(site.id));
+            assert_eq!(
+                resolved.as_ref().map(|s| s.host.as_str()),
+                Some("100.117.229.47")
+            );
+
+            engine.forget_credentials(site.id);
+            assert!(engine.site_of(site.id).is_none());
+        }
+        let _ = std::fs::remove_file(&db_path);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn dispatch_ready_does_not_spawn_duplicate_workers_for_same_item() {
+        let db_path =
+            std::env::temp_dir().join(format!("filersk-dispatch-{}.db", uuid::Uuid::new_v4()));
+        {
+            let store = StoreHandle::open(&db_path).expect("store");
+            let (tx, _rx) = mpsc::channel(16);
+            let engine = Engine::new(store.clone(), tx, 4);
+
+            let site = Site::new(
+                "Adhoc".to_owned(),
+                filersk_domain::Protocol::Ftp,
+                "127.0.0.1".to_owned(),
+            )
+            .expect("site");
+            engine.set_credentials(&site, None);
+
+            let ts = now();
+            let item = QueueItem {
+                id: ItemId::new(),
+                batch_id: None,
+                site_id: site.id,
+                direction: Direction::Upload,
+                local_path: "C:\\tmp\\inexistente.bin".to_owned(),
+                remote_path: "/inexistente.bin".to_owned(),
+                seq: 0,
+                size_bytes: Some(1),
+                source_mtime: None,
+                state: TransferState::Queued,
+                priority: filersk_domain::Priority::Normal,
+                immediate: false,
+                attempt: 0,
+                attempt_id: None,
+                bytes_done: 0,
+                resume_offset: 0,
+                temp_path: None,
+                error_class: None,
+                error_message: None,
+                created_at: ts,
+                updated_at: ts,
+            };
+            let item_id = item.id;
+            store.enqueue(vec![item]).expect("enqueue");
+
+            let dispatched = engine.dispatch_ready();
+            assert_eq!(dispatched, 1);
+
+            engine.cancel(item_id, false);
+            engine.shutdown().await;
+        }
+        let _ = std::fs::remove_file(&db_path);
     }
 }
