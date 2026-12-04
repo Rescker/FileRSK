@@ -21,6 +21,9 @@ doc:
 build:
     cargo build --release
 
+installer: build
+    iscc installer/filersk.iss
+
 run:
     cargo run -p filersk
 
