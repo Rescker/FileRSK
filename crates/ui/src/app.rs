@@ -13,6 +13,7 @@ use crate::dirview::{
     self, DirModel, DirRow, InlineCreate, InlineRename, TableCommand, TableContext, TableEdit,
     TableEvent,
 };
+use crate::i18n::{self, Lang, UiPrefs, tr};
 use crate::theme::Theme;
 use crate::widgets;
 
@@ -242,6 +243,9 @@ pub struct FileRskApp {
     handle: AppHandle,
     events: std::sync::mpsc::Receiver<Event>,
     theme: Theme,
+    target_dark: bool,
+    theme_blend: f32,
+    lang: Lang,
     logo_dark: egui::TextureHandle,
     logo_light: egui::TextureHandle,
     local: LocalPane,
@@ -289,17 +293,25 @@ impl FileRskApp {
         };
         let (handle, events) = AppHandle::spawn(filersk_app::Config::default(), repaint);
 
-        let theme = Theme::dark();
+        let prefs = i18n::load_prefs();
+        let theme = if prefs.dark {
+            Theme::dark()
+        } else {
+            Theme::light()
+        };
         crate::icons::install(&ctx);
         apply_theme(&ctx, theme);
         let logos = assets::load_logos(&ctx);
 
-        let local_path = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let local_path = i18n::default_local_dir();
         let path_edit = local_path.to_string_lossy().into_owned();
         let mut app = Self {
             handle,
             events,
             theme,
+            target_dark: prefs.dark,
+            theme_blend: if prefs.dark { 1.0 } else { 0.0 },
+            lang: prefs.lang,
             logo_dark: logos.0,
             logo_light: logos.1,
             local: LocalPane {
@@ -941,12 +953,16 @@ impl FileRskApp {
         let mut chosen: Option<RecentConnection> = None;
         let mut clear = false;
         let count = self.recents.len();
+        let lang = self.lang;
         let title = if count == 0 {
-            widgets::icon_text(crate::icons::CLOCK_COUNTER_CLOCKWISE, "Recentes")
+            widgets::icon_text(
+                crate::icons::CLOCK_COUNTER_CLOCKWISE,
+                tr(lang, "Recentes", "Recents"),
+            )
         } else {
             widgets::icon_text(
                 crate::icons::CLOCK_COUNTER_CLOCKWISE,
-                &format!("Recentes ({count})"),
+                &format!("{} ({count})", tr(lang, "Recentes", "Recents")),
             )
         };
         let button = egui::Button::new(RichText::new(title).size(12.0)).frame(false);
@@ -997,28 +1013,49 @@ impl FileRskApp {
                     ui.add_space(12.0);
                     let (label, color) = match &self.connected {
                         Some(info) => (info.site_name.clone(), theme.success()),
-                        None => ("Desconectado".to_owned(), theme.fg_dim()),
+                        None => (
+                            tr(self.lang, "Desconectado", "Disconnected").to_owned(),
+                            theme.fg_dim(),
+                        ),
                     };
                     let (rect, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), Sense::hover());
                     ui.painter().circle_filled(rect.center(), 3.5, color);
                     ui.label(RichText::new(label).size(12.0).color(theme.fg_muted()));
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let (label, icon) = if self.theme.dark {
-                            ("Claro", crate::icons::SUN)
-                        } else {
-                            ("Escuro", crate::icons::MOON)
-                        };
-                        if widgets::ghost_button(ui, &widgets::icon_text(icon, label))
-                            .on_hover_text("Alternar tema")
+                        let next_lang_tip = tr(
+                            self.lang,
+                            "Mudar idioma para Inglês",
+                            "Switch language to Portuguese",
+                        );
+                        if widgets::ghost_button(ui, self.lang.badge())
+                            .on_hover_text(next_lang_tip)
                             .clicked()
                         {
-                            self.theme = if self.theme.dark {
-                                Theme::light()
-                            } else {
-                                Theme::dark()
+                            self.lang = match self.lang {
+                                Lang::PtBr => Lang::En,
+                                Lang::En => Lang::PtBr,
                             };
-                            apply_theme(ui.ctx(), self.theme);
+                            i18n::save_prefs(UiPrefs {
+                                dark: self.target_dark,
+                                lang: self.lang,
+                            });
+                        }
+                        let (label, icon) = if self.target_dark {
+                            (tr(self.lang, "Claro", "Light"), crate::icons::SUN)
+                        } else {
+                            (tr(self.lang, "Escuro", "Dark"), crate::icons::MOON)
+                        };
+                        if widgets::ghost_button(ui, &widgets::icon_text(icon, label))
+                            .on_hover_text(tr(self.lang, "Alternar tema", "Toggle theme"))
+                            .clicked()
+                        {
+                            self.target_dark = !self.target_dark;
+                            i18n::save_prefs(UiPrefs {
+                                dark: self.target_dark,
+                                lang: self.lang,
+                            });
+                            ui.ctx().request_repaint();
                         }
                         if widgets::ghost_button(
                             ui,
@@ -1054,31 +1091,44 @@ impl FileRskApp {
 
     fn draw_connect_form(&mut self, ui: &mut egui::Ui) {
         let theme = self.theme;
+        let lang = self.lang;
         ui.horizontal(|ui| {
             ui.add_sized(
                 [190.0, 28.0],
-                egui::TextEdit::singleline(&mut self.form.host).hint_text("Servidor (host)"),
+                egui::TextEdit::singleline(&mut self.form.host).hint_text(tr(
+                    lang,
+                    "Servidor (host)",
+                    "Host",
+                )),
             )
-            .on_hover_text("Endereço do servidor FTP");
+            .on_hover_text(tr(lang, "Endereço do servidor FTP", "FTP server address"));
             ui.add_sized(
                 [54.0, 28.0],
-                egui::TextEdit::singleline(&mut self.form.port).hint_text("Porta"),
+                egui::TextEdit::singleline(&mut self.form.port)
+                    .hint_text(tr(lang, "Porta", "Port")),
             );
             ui.add_sized(
                 [126.0, 28.0],
-                egui::TextEdit::singleline(&mut self.form.username).hint_text("Usuário"),
+                egui::TextEdit::singleline(&mut self.form.username)
+                    .hint_text(tr(lang, "Usuário", "Username")),
             );
             ui.add_sized(
                 [104.0, 28.0],
                 egui::TextEdit::singleline(&mut self.form.password)
                     .password(!self.form.show_password)
-                    .hint_text("Senha"),
+                    .hint_text(tr(lang, "Senha", "Password")),
             );
             // Olho para conferir o que foi digitado sem trocar o campo.
             let (eye, tip) = if self.form.show_password {
-                (crate::icons::EYE_SLASH, "Ocultar senha")
+                (
+                    crate::icons::EYE_SLASH,
+                    tr(lang, "Ocultar senha", "Hide password"),
+                )
             } else {
-                (crate::icons::EYE, "Mostrar senha")
+                (
+                    crate::icons::EYE,
+                    tr(lang, "Mostrar senha", "Show password"),
+                )
             };
             if widgets::icon_button(ui, theme, eye, tip).clicked() {
                 self.form.show_password = !self.form.show_password;
@@ -1095,18 +1145,18 @@ impl FileRskApp {
                     ui.selectable_value(
                         &mut self.form.protocol,
                         filersk_domain::Protocol::FtpsExplicit,
-                        "FTPS explícito",
+                        tr(lang, "FTPS explícito", "FTPS explicit"),
                     );
                     ui.selectable_value(
                         &mut self.form.protocol,
                         filersk_domain::Protocol::FtpsImplicit,
-                        "FTPS implícito",
+                        tr(lang, "FTPS implícito", "FTPS implicit"),
                     );
                 });
-            if widgets::primary_button(ui, theme, "Conectar").clicked() {
+            if widgets::primary_button(ui, theme, tr(lang, "Conectar", "Connect")).clicked() {
                 self.connect();
             }
-            if widgets::ghost_button(ui, "Salvar").clicked() {
+            if widgets::ghost_button(ui, tr(lang, "Salvar", "Save")).clicked() {
                 self.open_save_dialog();
             }
         });
@@ -1114,6 +1164,7 @@ impl FileRskApp {
 
     fn draw_connected_bar(&mut self, ui: &mut egui::Ui) {
         let theme = self.theme;
+        let lang = self.lang;
         let Some(info) = self.connected.clone() else {
             return;
         };
@@ -1134,10 +1185,10 @@ impl FileRskApp {
             }
             widgets::badge(ui, theme.accent(), protocol_label(self.form.protocol));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if widgets::ghost_button(ui, "Desconectar").clicked() {
+                if widgets::ghost_button(ui, tr(lang, "Desconectar", "Disconnect")).clicked() {
                     self.handle.send(Command::Disconnect);
                 }
-                if widgets::ghost_button(ui, "Salvar site").clicked() {
+                if widgets::ghost_button(ui, tr(lang, "Salvar site", "Save site")).clicked() {
                     self.open_save_dialog();
                 }
             });
@@ -1167,7 +1218,7 @@ impl FileRskApp {
                     };
                     ui.label(RichText::new(dot).color(color).size(9.0));
                     let connection = self.connected.as_ref().map_or_else(
-                        || "Desconectado".to_owned(),
+                        || tr(self.lang, "Desconectado", "Disconnected").to_owned(),
                         |info| {
                             format!(
                                 "{} — {}:{}{}",
@@ -1181,9 +1232,13 @@ impl FileRskApp {
                     ui.label(RichText::new(connection).size(11.5));
                     ui.add_space(4.0);
                     ui.label(
-                        RichText::new(format!("{active} ativas · {pending} na fila"))
-                            .size(11.5)
-                            .color(theme.fg_muted()),
+                        RichText::new(format!(
+                            "{active} {} · {pending} {}",
+                            tr(self.lang, "ativas", "active"),
+                            tr(self.lang, "na fila", "queued"),
+                        ))
+                        .size(11.5)
+                        .color(theme.fg_muted()),
                     );
                     ui.label(
                         RichText::new(format!(
@@ -2406,6 +2461,7 @@ impl FileRskApp {
     )]
     fn draw_local_pane(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame, rect: egui::Rect) {
         let theme = self.theme;
+        let lang = self.lang;
         let active = self.active == PaneKind::Local;
         let drag_active =
             self.drag_payload.is_some() || ui.ctx().input(|i| !i.raw.hovered_files.is_empty());
@@ -2424,23 +2480,43 @@ impl FileRskApp {
             ui.horizontal(|ui| {
                 widgets::pane_title(ui, theme, "LOCAL", active);
                 ui.add_space(2.0);
-                if widgets::icon_button(ui, theme, crate::icons::ARROW_LEFT, "Voltar um nível")
-                    .clicked()
+                if widgets::icon_button(
+                    ui,
+                    theme,
+                    crate::icons::ARROW_LEFT,
+                    tr(lang, "Voltar um nível", "Up one level"),
+                )
+                .clicked()
                 {
                     up = true;
                 }
-                if widgets::icon_button(ui, theme, crate::icons::ARROWS_CLOCKWISE, "Atualizar")
-                    .clicked()
+                if widgets::icon_button(
+                    ui,
+                    theme,
+                    crate::icons::ARROWS_CLOCKWISE,
+                    tr(lang, "Atualizar", "Refresh"),
+                )
+                .clicked()
                 {
                     refresh = true;
                 }
-                if widgets::icon_button(ui, theme, crate::icons::FOLDER_PLUS, "Nova pasta")
-                    .clicked()
+                if widgets::icon_button(
+                    ui,
+                    theme,
+                    crate::icons::FOLDER_PLUS,
+                    tr(lang, "Nova pasta", "New folder"),
+                )
+                .clicked()
                 {
                     create_dir = true;
                 }
-                if widgets::icon_button(ui, theme, crate::icons::FILE_PLUS, "Novo arquivo")
-                    .clicked()
+                if widgets::icon_button(
+                    ui,
+                    theme,
+                    crate::icons::FILE_PLUS,
+                    tr(lang, "Novo arquivo", "New file"),
+                )
+                .clicked()
                 {
                     create_file = true;
                 }
@@ -2448,7 +2524,7 @@ impl FileRskApp {
                     ui,
                     theme,
                     crate::icons::FOLDER_OPEN,
-                    "Abrir pasta no Windows Explorer",
+                    tr(lang, "Abrir pasta no Windows Explorer", "Browse folder"),
                 )
                 .clicked()
                 {
@@ -2458,7 +2534,7 @@ impl FileRskApp {
                     [ui.available_width(), 26.0],
                     egui::TextEdit::singleline(&mut self.local.path_edit)
                         .font(egui::TextStyle::Monospace)
-                        .hint_text("Caminho local"),
+                        .hint_text(tr(lang, "Caminho local", "Local path")),
                 );
                 if response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
                     nav = Some(PathBuf::from(self.local.path_edit.clone()));
@@ -2468,8 +2544,11 @@ impl FileRskApp {
             ui.horizontal(|ui| {
                 let response = ui.add_sized(
                     [180.0, 26.0],
-                    egui::TextEdit::singleline(&mut self.local.filter)
-                        .hint_text("Filtrar nesta pasta…"),
+                    egui::TextEdit::singleline(&mut self.local.filter).hint_text(tr(
+                        lang,
+                        "Filtrar nesta pasta…",
+                        "Filter this folder…",
+                    )),
                 );
                 if response.changed() {
                     filter_changed = true;
@@ -2478,7 +2557,8 @@ impl FileRskApp {
                     let selected = self.local.model.selection_len();
                     let all_selected = self.local.model.all_selected();
                     let can_upload = selected > 0 && self.connected.is_some();
-                    let label = widgets::icon_text(crate::icons::ARROW_RIGHT, "Enviar");
+                    let label =
+                        widgets::icon_text(crate::icons::ARROW_RIGHT, tr(lang, "Enviar", "Upload"));
                     let transfer = if can_upload {
                         widgets::primary_button(ui, theme, &label)
                     } else {
@@ -2489,9 +2569,9 @@ impl FileRskApp {
                     }
                     ui.add_space(Theme::GAP);
                     let toggle_label = if all_selected {
-                        "Desselecionar tudo"
+                        tr(lang, "Desselecionar tudo", "Clear selection")
                     } else {
-                        "Selecionar tudo"
+                        tr(lang, "Selecionar tudo", "Select all")
                     };
                     if widgets::ghost_button(ui, toggle_label).clicked() {
                         toggle_all = Some(!all_selected);
@@ -2546,9 +2626,9 @@ impl FileRskApp {
                         |ui| {
                             ui.add_space((table_height / 2.0 - 18.0).max(8.0));
                             let message = if self.local.filter.trim().is_empty() {
-                                "Pasta vazia"
+                                tr(lang, "Pasta vazia", "Empty folder")
                             } else {
-                                "Nada corresponde ao filtro"
+                                tr(lang, "Nada corresponde ao filtro", "No matches")
                             };
                             ui.label(RichText::new(message).size(12.0).color(theme.fg_muted()));
                         },
@@ -2616,7 +2696,8 @@ impl FileRskApp {
                         &self.local.model,
                         table_height,
                         TableContext {
-                            transfer_label: "Enviar",
+                            lang,
+                            transfer_label: tr(lang, "Enviar", "Upload"),
                             drag_active,
                             inline_edit,
                             scroll_to_row: scroll_to,
@@ -2713,6 +2794,7 @@ impl FileRskApp {
     )]
     fn draw_remote_pane(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
         let theme = self.theme;
+        let lang = self.lang;
         let active = self.active == PaneKind::Remote;
         let drag_active =
             self.drag_payload.is_some() || ui.ctx().input(|i| !i.raw.hovered_files.is_empty());
@@ -2728,27 +2810,47 @@ impl FileRskApp {
 
         widgets::card(ui, theme, rect, active, |ui, inner| {
             ui.horizontal(|ui| {
-                widgets::pane_title(ui, theme, "REMOTO", active);
+                widgets::pane_title(ui, theme, tr(lang, "REMOTO", "REMOTE"), active);
                 ui.add_space(2.0);
-                if widgets::icon_button(ui, theme, crate::icons::ARROW_LEFT, "Voltar um nível")
-                    .clicked()
+                if widgets::icon_button(
+                    ui,
+                    theme,
+                    crate::icons::ARROW_LEFT,
+                    tr(lang, "Voltar um nível", "Up one level"),
+                )
+                .clicked()
                 {
                     up = true;
                 }
-                if widgets::icon_button(ui, theme, crate::icons::ARROWS_CLOCKWISE, "Atualizar")
-                    .clicked()
+                if widgets::icon_button(
+                    ui,
+                    theme,
+                    crate::icons::ARROWS_CLOCKWISE,
+                    tr(lang, "Atualizar", "Refresh"),
+                )
+                .clicked()
                 {
                     refresh = true;
                 }
                 if self.connected.is_some()
-                    && widgets::icon_button(ui, theme, crate::icons::FOLDER_PLUS, "Nova pasta")
-                        .clicked()
+                    && widgets::icon_button(
+                        ui,
+                        theme,
+                        crate::icons::FOLDER_PLUS,
+                        tr(lang, "Nova pasta", "New folder"),
+                    )
+                    .clicked()
                 {
                     create_dir = true;
                 }
                 if self.connected.is_some()
-                    && widgets::icon_button(ui, theme, crate::icons::FILE_PLUS, "Novo arquivo")
-                        .clicked()
+                    && widgets::icon_button(
+                        ui,
+                        theme,
+                        crate::icons::FILE_PLUS,
+                        tr(lang, "Novo arquivo", "New file"),
+                    )
+                    .clicked()
                 {
                     create_file = true;
                 }
@@ -2761,8 +2863,11 @@ impl FileRskApp {
             ui.horizontal(|ui| {
                 let response = ui.add_sized(
                     [180.0, 26.0],
-                    egui::TextEdit::singleline(&mut self.remote.filter)
-                        .hint_text("Filtrar nesta pasta…"),
+                    egui::TextEdit::singleline(&mut self.remote.filter).hint_text(tr(
+                        lang,
+                        "Filtrar nesta pasta…",
+                        "Filter this folder…",
+                    )),
                 );
                 if response.changed() {
                     filter_changed = true;
@@ -2771,7 +2876,10 @@ impl FileRskApp {
                     let selected = self.remote.model.selection_len();
                     let all_selected = self.remote.model.all_selected();
                     let can_download = selected > 0 && self.connected.is_some();
-                    let label = widgets::icon_text(crate::icons::ARROW_LEFT, "Baixar");
+                    let label = widgets::icon_text(
+                        crate::icons::ARROW_LEFT,
+                        tr(lang, "Baixar", "Download"),
+                    );
                     let transfer = if can_download {
                         widgets::primary_button(ui, theme, &label)
                     } else {
@@ -2782,9 +2890,9 @@ impl FileRskApp {
                     }
                     ui.add_space(Theme::GAP);
                     let toggle_label = if all_selected {
-                        "Desselecionar tudo"
+                        tr(lang, "Desselecionar tudo", "Clear selection")
                     } else {
-                        "Selecionar tudo"
+                        tr(lang, "Selecionar tudo", "Select all")
                     };
                     if widgets::ghost_button(ui, toggle_label).clicked() {
                         toggle_all = Some(!all_selected);
@@ -2806,15 +2914,19 @@ impl FileRskApp {
                     |ui| {
                         ui.add_space(((height - block) / 2.0).max(16.0));
                         ui.label(
-                            RichText::new("Conecte-se para navegar")
+                            RichText::new(tr(lang, "Conecte-se para navegar", "Connect to browse"))
                                 .size(15.0)
                                 .color(theme.fg_muted()),
                         );
                         ui.add_space(4.0);
                         ui.label(
-                            RichText::new("Use a barra acima ou retome uma conexão recente.")
-                                .size(11.5)
-                                .color(theme.fg_dim()),
+                            RichText::new(tr(
+                                lang,
+                                "Use a barra acima ou retome uma conexão recente.",
+                                "Use the bar above or resume a recent connection.",
+                            ))
+                            .size(11.5)
+                            .color(theme.fg_dim()),
                         );
                         ui.add_space(14.0);
                         for recent in self.recents.iter().take(5) {
@@ -2888,9 +3000,9 @@ impl FileRskApp {
                         |ui| {
                             ui.add_space((table_height / 2.0 - 18.0).max(8.0));
                             let message = if self.remote.filter.trim().is_empty() {
-                                "Pasta vazia"
+                                tr(lang, "Pasta vazia", "Empty folder")
                             } else {
-                                "Nada corresponde ao filtro"
+                                tr(lang, "Nada corresponde ao filtro", "No matches")
                             };
                             ui.label(RichText::new(message).size(12.0).color(theme.fg_muted()));
                         },
@@ -2963,7 +3075,8 @@ impl FileRskApp {
                         &self.remote.model,
                         table_height,
                         TableContext {
-                            transfer_label: "Baixar",
+                            lang,
+                            transfer_label: tr(lang, "Baixar", "Download"),
                             drag_active,
                             inline_edit,
                             scroll_to_row: scroll_to,
@@ -3548,10 +3661,30 @@ impl FileRskApp {
             self.reload_local();
         }
     }
+    fn step_theme_fade(&mut self, ctx: &egui::Context) {
+        let target = if self.target_dark { 1.0_f32 } else { 0.0_f32 };
+        if (self.theme_blend - target).abs() > 0.005 {
+            let dt = ctx.input(|i| i.stable_dt).clamp(0.001, 0.05);
+            let step = dt / 0.18;
+            if self.theme_blend < target {
+                self.theme_blend = (self.theme_blend + step).min(target);
+            } else {
+                self.theme_blend = (self.theme_blend - step).max(target);
+            }
+            self.theme = Theme::at(self.theme_blend);
+            apply_theme(ctx, self.theme);
+            ctx.request_repaint();
+        } else if (self.theme.blend - target).abs() > f32::EPSILON {
+            self.theme_blend = target;
+            self.theme = Theme::at(target);
+            apply_theme(ctx, self.theme);
+        }
+    }
 }
 
 impl eframe::App for FileRskApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        self.step_theme_fade(ui.ctx());
         self.drain_events();
         self.handle_shortcuts(ui.ctx());
 

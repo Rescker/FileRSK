@@ -15,6 +15,7 @@
 mod app;
 pub mod assets;
 mod dirview;
+mod i18n;
 mod icons;
 mod theme;
 mod widgets;

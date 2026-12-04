@@ -5,6 +5,8 @@
 
 use std::collections::BTreeSet;
 
+use crate::i18n::{Lang, tr};
+
 /// Coluna de ordenação da tabela.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum SortKey {
@@ -616,6 +618,7 @@ pub enum TableCommand {
 
 /// Opções por frame para renderização da tabela.
 pub struct TableContext<'a> {
+    pub lang: Lang,
     pub transfer_label: &'a str,
     pub drag_active: bool,
     pub inline_edit: Option<TableEdit<'a>>,
@@ -713,23 +716,45 @@ pub fn draw_table<E: DirRow>(
         builder = builder.scroll_to_row(target_row + create_offset, None);
     }
 
+    let lang = ctx.lang;
     let sort = model.sort();
     let ascending = model.ascending();
 
     builder
         .header(crate::theme::Theme::HEADER_HEIGHT, |mut header| {
             header.col(|ui| {
-                if sort_header(ui, theme, "Nome", sort, ascending, SortKey::Name) {
+                if sort_header(
+                    ui,
+                    theme,
+                    tr(lang, "Nome", "Name"),
+                    sort,
+                    ascending,
+                    SortKey::Name,
+                ) {
                     sort_click = Some(SortKey::Name);
                 }
             });
             header.col(|ui| {
-                if sort_header(ui, theme, "Tamanho", sort, ascending, SortKey::Size) {
+                if sort_header(
+                    ui,
+                    theme,
+                    tr(lang, "Tamanho", "Size"),
+                    sort,
+                    ascending,
+                    SortKey::Size,
+                ) {
                     sort_click = Some(SortKey::Size);
                 }
             });
             header.col(|ui| {
-                if sort_header(ui, theme, "Modificado", sort, ascending, SortKey::Modified) {
+                if sort_header(
+                    ui,
+                    theme,
+                    tr(lang, "Modificado", "Modified"),
+                    sort,
+                    ascending,
+                    SortKey::Modified,
+                ) {
                     sort_click = Some(SortKey::Modified);
                 }
             });
@@ -744,9 +769,13 @@ pub fn draw_table<E: DirRow>(
                             if let Some(TableEdit::Create(create)) = ctx.inline_edit.as_mut() {
                                 crate::widgets::kind_icon(ui, theme, create.is_dir);
                                 let hint = if create.is_dir {
-                                    "Nome da pasta"
+                                    tr(lang, "Nome da pasta", "Folder name")
                                 } else {
-                                    "Nome do arquivo (ex: application.yml)"
+                                    tr(
+                                        lang,
+                                        "Nome do arquivo (ex: application.yml)",
+                                        "File name (e.g. application.yml)",
+                                    )
                                 };
                                 let edit = ui.add_sized(
                                     [ui.available_width(), crate::theme::Theme::ROW_HEIGHT - 4.0],
@@ -880,9 +909,9 @@ pub fn draw_table<E: DirRow>(
                 response.context_menu(|ui| {
                     ui.set_min_width(190.0);
                     let open_label = if entry.is_dir() {
-                        "Abrir"
+                        tr(lang, "Abrir", "Open")
                     } else {
-                        "Transferir"
+                        tr(lang, "Transferir", "Transfer")
                     };
                     if ui.button(open_label).clicked() {
                         event = Some(TableEvent::Command {
@@ -899,49 +928,65 @@ pub fn draw_table<E: DirRow>(
                         ui.close();
                     }
                     ui.separator();
-                    if ui.button("Recortar (Ctrl+X)").clicked() {
+                    if ui
+                        .button(tr(lang, "Recortar (Ctrl+X)", "Cut (Ctrl+X)"))
+                        .clicked()
+                    {
                         event = Some(TableEvent::Command {
                             view,
                             command: TableCommand::Cut,
                         });
                         ui.close();
                     }
-                    if ctx.can_paste && ui.button("Colar (Ctrl+V)").clicked() {
+                    if ctx.can_paste
+                        && ui
+                            .button(tr(lang, "Colar (Ctrl+V)", "Paste (Ctrl+V)"))
+                            .clicked()
+                    {
                         event = Some(TableEvent::Command {
                             view,
                             command: TableCommand::Paste,
                         });
                         ui.close();
                     }
-                    if ui.button("Renomear (F2)").clicked() {
+                    if ui
+                        .button(tr(lang, "Renomear (F2)", "Rename (F2)"))
+                        .clicked()
+                    {
                         event = Some(TableEvent::Command {
                             view,
                             command: TableCommand::Rename,
                         });
                         ui.close();
                     }
-                    if ui.button("Excluir (Del)").clicked() {
+                    if ui
+                        .button(tr(lang, "Excluir (Del)", "Delete (Del)"))
+                        .clicked()
+                    {
                         event = Some(TableEvent::Command {
                             view,
                             command: TableCommand::Delete,
                         });
                         ui.close();
                     }
-                    if ui.button("Nova pasta…").clicked() {
+                    if ui.button(tr(lang, "Nova pasta…", "New folder…")).clicked() {
                         event = Some(TableEvent::Command {
                             view,
                             command: TableCommand::CreateDir,
                         });
                         ui.close();
                     }
-                    if ui.button("Novo arquivo…").clicked() {
+                    if ui.button(tr(lang, "Novo arquivo…", "New file…")).clicked() {
                         event = Some(TableEvent::Command {
                             view,
                             command: TableCommand::CreateFile,
                         });
                         ui.close();
                     }
-                    if ui.button("Propriedades…").clicked() {
+                    if ui
+                        .button(tr(lang, "Propriedades…", "Properties…"))
+                        .clicked()
+                    {
                         event = Some(TableEvent::Command {
                             view,
                             command: TableCommand::Properties,
@@ -949,21 +994,24 @@ pub fn draw_table<E: DirRow>(
                         ui.close();
                     }
                     ui.separator();
-                    if ui.button("Copiar nome").clicked() {
+                    if ui.button(tr(lang, "Copiar nome", "Copy name")).clicked() {
                         event = Some(TableEvent::Command {
                             view,
                             command: TableCommand::CopyName,
                         });
                         ui.close();
                     }
-                    if ui.button("Selecionar tudo").clicked() {
+                    if ui
+                        .button(tr(lang, "Selecionar tudo", "Select all"))
+                        .clicked()
+                    {
                         event = Some(TableEvent::Command {
                             view,
                             command: TableCommand::SelectAll,
                         });
                         ui.close();
                     }
-                    if ui.button("Atualizar").clicked() {
+                    if ui.button(tr(lang, "Atualizar", "Refresh")).clicked() {
                         event = Some(TableEvent::Command {
                             view,
                             command: TableCommand::Refresh,
