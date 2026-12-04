@@ -160,6 +160,11 @@ pub enum Command {
     Disconnect(SessionId),
     Navigate { pane: Pane, path: RemotePath },
     ListDir { session: SessionId, path: RemotePath, generation: u64 },
+    CreateDir(RemotePath),
+    Rename { from: RemotePath, to: RemotePath },
+    MoveRemote { items: Vec<RemotePath>, target_dir: RemotePath },
+    DeleteRemote { items: Vec<(RemotePath, bool)> },
+    Chmod { path: RemotePath, mode: u32 },
 
     Enqueue(EnqueueRequest),
     PauseItem(ItemId),
@@ -525,13 +530,15 @@ Implementados no MVP atual (funcionam fora de campos de texto):
 | Tecla | Ação | Tecla | Ação |
 |---|---|---|---|
 | `Tab` | alternar painel ativo | `Enter` | abrir pasta / transferir arquivo |
-| `F5` | atualizar painel ativo | `Esc` | limpar seleção |
+| `F2` | renomear item inline | `F5` | atualizar painel ativo |
+| `Del` | excluir item(ns) com confirmação | `Esc` | limpar seleção / cancelar arraste |
 | `Ctrl+A` | selecionar tudo no painel | `Ctrl+S` | salvar site atual |
-| `↑` / `↓` | mover cursor | `Shift+↑/↓` | estender seleção |
-| `Home` / `End` | primeiro / último | `PageUp/PageDown` | página acima/abaixo |
-| `Ctrl+P` | pausar/retomar fila | duplo clique | abrir/transferir |
+| `Ctrl+P` | pausar/retomar fila | `↑` / `↓` | mover cursor |
+| `Shift+↑/↓` | estender seleção | `Home` / `End` | primeiro / último |
+| `PageUp/PageDown` | página acima/abaixo | duplo clique | abrir/transferir |
+| arrastar e soltar | mover entre pastas ou transferir | — | — |
 
-Atalhos planejados para o v1 (renomear, excluir, abas, sincronização) continuam no roadmap;
+Atalhos planejados para o v1 (abas, sincronização) continuam no roadmap;
 nenhum deles deve aparecer na UI antes de existir o comando correspondente.
 
 ### 8.6 Acessibilidade e i18n
