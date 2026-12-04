@@ -701,330 +701,340 @@ pub fn draw_table<E: DirRow>(
     let raw_body = (height - crate::theme::Theme::HEADER_HEIGHT - 4.0).max(40.0);
     let body_height = ((raw_body / row_stride).floor() * row_stride).max(row_stride);
 
-    let mut builder = TableBuilder::new(ui)
-        .id_salt(id_salt)
-        .sense(egui::Sense::click_and_drag())
-        .striped(true)
-        .auto_shrink([false, true])
-        .min_scrolled_height(body_height)
-        .max_scroll_height(body_height)
-        .cell_margin(egui::Margin::symmetric(8, 2))
-        .column(Column::initial(320.0).at_least(140.0).clip(true))
-        .column(Column::initial(90.0).at_least(70.0))
-        .column(Column::remainder().at_least(130.0));
-    if let Some(target_row) = ctx.scroll_to_row {
-        builder = builder.scroll_to_row(target_row + create_offset, None);
-    }
-
     let lang = ctx.lang;
     let sort = model.sort();
     let ascending = model.ascending();
 
-    builder
-        .header(crate::theme::Theme::HEADER_HEIGHT, |mut header| {
-            header.col(|ui| {
-                if sort_header(
-                    ui,
-                    theme,
-                    tr(lang, "Nome", "Name"),
-                    sort,
-                    ascending,
-                    SortKey::Name,
-                ) {
-                    sort_click = Some(SortKey::Name);
-                }
-            });
-            header.col(|ui| {
-                if sort_header(
-                    ui,
-                    theme,
-                    tr(lang, "Tamanho", "Size"),
-                    sort,
-                    ascending,
-                    SortKey::Size,
-                ) {
-                    sort_click = Some(SortKey::Size);
-                }
-            });
-            header.col(|ui| {
-                if sort_header(
-                    ui,
-                    theme,
-                    tr(lang, "Modificado", "Modified"),
-                    sort,
-                    ascending,
-                    SortKey::Modified,
-                ) {
-                    sort_click = Some(SortKey::Modified);
-                }
-            });
-        })
-        .body(|body| {
-            body.rows(crate::theme::Theme::ROW_HEIGHT, rows, |mut row| {
-                let row_idx = row.index();
-                if create_offset == 1 && row_idx == 0 {
-                    row.set_selected(true);
+    ui.scope(|ui| {
+        // Impede cursor de seleção de texto nos nomes/metadados da tabela; o clique e o
+        // arrasto devem ir para a linha inteira (cópia de nome é via F2 + Ctrl+C).
+        ui.style_mut().interaction.selectable_labels = false;
+
+        let mut builder = TableBuilder::new(ui)
+            .id_salt(id_salt)
+            .sense(egui::Sense::click_and_drag())
+            .striped(true)
+            .auto_shrink([false, true])
+            .min_scrolled_height(body_height)
+            .max_scroll_height(body_height)
+            .cell_margin(egui::Margin::symmetric(8, 2))
+            .column(Column::initial(320.0).at_least(140.0).clip(true))
+            .column(Column::initial(90.0).at_least(70.0))
+            .column(Column::remainder().at_least(130.0));
+        if let Some(target_row) = ctx.scroll_to_row {
+            builder = builder.scroll_to_row(target_row + create_offset, None);
+        }
+
+        builder
+            .header(crate::theme::Theme::HEADER_HEIGHT, |mut header| {
+                header.col(|ui| {
+                    if sort_header(
+                        ui,
+                        theme,
+                        tr(lang, "Nome", "Name"),
+                        sort,
+                        ascending,
+                        SortKey::Name,
+                    ) {
+                        sort_click = Some(SortKey::Name);
+                    }
+                });
+                header.col(|ui| {
+                    if sort_header(
+                        ui,
+                        theme,
+                        tr(lang, "Tamanho", "Size"),
+                        sort,
+                        ascending,
+                        SortKey::Size,
+                    ) {
+                        sort_click = Some(SortKey::Size);
+                    }
+                });
+                header.col(|ui| {
+                    if sort_header(
+                        ui,
+                        theme,
+                        tr(lang, "Modificado", "Modified"),
+                        sort,
+                        ascending,
+                        SortKey::Modified,
+                    ) {
+                        sort_click = Some(SortKey::Modified);
+                    }
+                });
+            })
+            .body(|body| {
+                body.rows(crate::theme::Theme::ROW_HEIGHT, rows, |mut row| {
+                    let row_idx = row.index();
+                    if create_offset == 1 && row_idx == 0 {
+                        row.set_selected(true);
+                        row.col(|ui| {
+                            ui.horizontal(|ui| {
+                                if let Some(TableEdit::Create(create)) = ctx.inline_edit.as_mut() {
+                                    crate::widgets::kind_icon(ui, theme, create.is_dir);
+                                    let hint = if create.is_dir {
+                                        tr(lang, "Nome da pasta", "Folder name")
+                                    } else {
+                                        tr(
+                                            lang,
+                                            "Nome do arquivo (ex: application.yml)",
+                                            "File name (e.g. application.yml)",
+                                        )
+                                    };
+                                    let edit = ui.add_sized(
+                                        [
+                                            ui.available_width(),
+                                            crate::theme::Theme::ROW_HEIGHT - 4.0,
+                                        ],
+                                        egui::TextEdit::singleline(&mut create.text)
+                                            .hint_text(hint),
+                                    );
+                                    if create.focus_pending {
+                                        edit.request_focus();
+                                        create.focus_pending = false;
+                                    }
+                                    let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                    let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                                    if escape {
+                                        event = Some(TableEvent::CreateCancel);
+                                    } else if enter || edit.lost_focus() {
+                                        event = Some(TableEvent::CreateCommit);
+                                    }
+                                }
+                            });
+                        });
+                        row.col(|_| {});
+                        row.col(|_| {});
+                        return;
+                    }
+
+                    let view = row_idx - create_offset;
+                    let selected = model.is_selected(view);
+                    row.set_selected(selected);
+                    let Some((_, entry)) = model.row(view) else {
+                        return;
+                    };
+                    let is_cut = ctx
+                        .cut_names
+                        .is_some_and(|names| names.contains(entry.name()));
+                    let fg_primary = if is_cut {
+                        theme.fg_primary().gamma_multiply(0.45)
+                    } else {
+                        theme.fg_primary()
+                    };
+                    let fg_muted = if is_cut {
+                        theme.fg_muted().gamma_multiply(0.45)
+                    } else {
+                        theme.fg_muted()
+                    };
+
                     row.col(|ui| {
-                        ui.horizontal(|ui| {
-                            if let Some(TableEdit::Create(create)) = ctx.inline_edit.as_mut() {
-                                crate::widgets::kind_icon(ui, theme, create.is_dir);
-                                let hint = if create.is_dir {
-                                    tr(lang, "Nome da pasta", "Folder name")
-                                } else {
-                                    tr(
-                                        lang,
-                                        "Nome do arquivo (ex: application.yml)",
-                                        "File name (e.g. application.yml)",
-                                    )
-                                };
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            let (glyph, icon_color) = if entry.is_dir() {
+                                (crate::icons::FOLDER, theme.accent())
+                            } else {
+                                (crate::icons::FILE, theme.fg_dim())
+                            };
+                            let icon_color = if is_cut {
+                                icon_color.gamma_multiply(0.45)
+                            } else {
+                                icon_color
+                            };
+                            ui.label(egui::RichText::new(glyph).size(14.0).color(icon_color));
+
+                            if let Some(TableEdit::Rename(rename)) = ctx.inline_edit.as_mut()
+                                && rename.view == view
+                            {
                                 let edit = ui.add_sized(
                                     [ui.available_width(), crate::theme::Theme::ROW_HEIGHT - 4.0],
-                                    egui::TextEdit::singleline(&mut create.text).hint_text(hint),
+                                    egui::TextEdit::singleline(&mut rename.text),
                                 );
-                                if create.focus_pending {
+                                if rename.focus_pending {
                                     edit.request_focus();
-                                    create.focus_pending = false;
+                                    rename.focus_pending = false;
                                 }
                                 let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
                                 let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
                                 if escape {
-                                    event = Some(TableEvent::CreateCancel);
+                                    event = Some(TableEvent::RenameCancel);
                                 } else if enter || edit.lost_focus() {
-                                    event = Some(TableEvent::CreateCommit);
+                                    event = Some(TableEvent::RenameCommit);
                                 }
+                            } else {
+                                let text = egui::RichText::new(entry.name()).color(fg_primary);
+                                ui.add(egui::Label::new(text).truncate());
                             }
                         });
                     });
-                    row.col(|_| {});
-                    row.col(|_| {});
-                    return;
-                }
-
-                let view = row_idx - create_offset;
-                let selected = model.is_selected(view);
-                row.set_selected(selected);
-                let Some((_, entry)) = model.row(view) else {
-                    return;
-                };
-                let is_cut = ctx
-                    .cut_names
-                    .is_some_and(|names| names.contains(entry.name()));
-                let fg_primary = if is_cut {
-                    theme.fg_primary().gamma_multiply(0.45)
-                } else {
-                    theme.fg_primary()
-                };
-                let fg_muted = if is_cut {
-                    theme.fg_muted().gamma_multiply(0.45)
-                } else {
-                    theme.fg_muted()
-                };
-
-                row.col(|ui| {
-                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        let (glyph, icon_color) = if entry.is_dir() {
-                            (crate::icons::FOLDER, theme.accent())
-                        } else {
-                            (crate::icons::FILE, theme.fg_dim())
-                        };
-                        let icon_color = if is_cut {
-                            icon_color.gamma_multiply(0.45)
-                        } else {
-                            icon_color
-                        };
-                        ui.label(egui::RichText::new(glyph).size(14.0).color(icon_color));
-
-                        if let Some(TableEdit::Rename(rename)) = ctx.inline_edit.as_mut()
-                            && rename.view == view
-                        {
-                            let edit = ui.add_sized(
-                                [ui.available_width(), crate::theme::Theme::ROW_HEIGHT - 4.0],
-                                egui::TextEdit::singleline(&mut rename.text),
+                    row.col(|ui| {
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(entry.size_text())
+                                        .size(12.0)
+                                        .color(fg_muted),
+                                )
+                                .truncate(),
                             );
-                            if rename.focus_pending {
-                                edit.request_focus();
-                                rename.focus_pending = false;
-                            }
-                            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
-                            let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
-                            if escape {
-                                event = Some(TableEvent::RenameCancel);
-                            } else if enter || edit.lost_focus() {
-                                event = Some(TableEvent::RenameCommit);
-                            }
+                        });
+                    });
+                    row.col(|ui| {
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(entry.date_text())
+                                        .size(12.0)
+                                        .color(fg_muted),
+                                )
+                                .truncate(),
+                            );
+                        });
+                    });
+
+                    let response = row.response();
+                    if response.drag_started() {
+                        event = Some(TableEvent::DragStart { view });
+                    } else if response.double_clicked() {
+                        event = Some(TableEvent::Open { view });
+                    } else if response.clicked() {
+                        event = Some(TableEvent::Click {
+                            view,
+                            extend: modifiers.shift,
+                            toggle: modifiers.command,
+                        });
+                    }
+
+                    if ctx.drag_active
+                        && entry.is_dir()
+                        && pointer_pos.is_some_and(|pos| response.rect.contains(pos))
+                    {
+                        hovered_dir = Some(view);
+                        response.ctx.layer_painter(layer_id).rect(
+                            response.rect,
+                            egui::CornerRadius::same(4),
+                            theme.accent().gamma_multiply(0.14),
+                            egui::Stroke::new(1.5, theme.accent()),
+                            egui::StrokeKind::Inside,
+                        );
+                    }
+
+                    response.context_menu(|ui| {
+                        ui.set_min_width(190.0);
+                        let open_label = if entry.is_dir() {
+                            tr(lang, "Abrir", "Open")
                         } else {
-                            let text = egui::RichText::new(entry.name()).color(fg_primary);
-                            ui.add(egui::Label::new(text).truncate());
+                            tr(lang, "Transferir", "Transfer")
+                        };
+                        if ui.button(open_label).clicked() {
+                            event = Some(TableEvent::Command {
+                                view,
+                                command: TableCommand::Open,
+                            });
+                            ui.close();
+                        }
+                        if ui.button(ctx.transfer_label).clicked() {
+                            event = Some(TableEvent::Command {
+                                view,
+                                command: TableCommand::Transfer,
+                            });
+                            ui.close();
+                        }
+                        ui.separator();
+                        if ui
+                            .button(tr(lang, "Recortar (Ctrl+X)", "Cut (Ctrl+X)"))
+                            .clicked()
+                        {
+                            event = Some(TableEvent::Command {
+                                view,
+                                command: TableCommand::Cut,
+                            });
+                            ui.close();
+                        }
+                        if ctx.can_paste
+                            && ui
+                                .button(tr(lang, "Colar (Ctrl+V)", "Paste (Ctrl+V)"))
+                                .clicked()
+                        {
+                            event = Some(TableEvent::Command {
+                                view,
+                                command: TableCommand::Paste,
+                            });
+                            ui.close();
+                        }
+                        if ui
+                            .button(tr(lang, "Renomear (F2)", "Rename (F2)"))
+                            .clicked()
+                        {
+                            event = Some(TableEvent::Command {
+                                view,
+                                command: TableCommand::Rename,
+                            });
+                            ui.close();
+                        }
+                        if ui
+                            .button(tr(lang, "Excluir (Del)", "Delete (Del)"))
+                            .clicked()
+                        {
+                            event = Some(TableEvent::Command {
+                                view,
+                                command: TableCommand::Delete,
+                            });
+                            ui.close();
+                        }
+                        if ui.button(tr(lang, "Nova pasta…", "New folder…")).clicked() {
+                            event = Some(TableEvent::Command {
+                                view,
+                                command: TableCommand::CreateDir,
+                            });
+                            ui.close();
+                        }
+                        if ui.button(tr(lang, "Novo arquivo…", "New file…")).clicked() {
+                            event = Some(TableEvent::Command {
+                                view,
+                                command: TableCommand::CreateFile,
+                            });
+                            ui.close();
+                        }
+                        if ui
+                            .button(tr(lang, "Propriedades…", "Properties…"))
+                            .clicked()
+                        {
+                            event = Some(TableEvent::Command {
+                                view,
+                                command: TableCommand::Properties,
+                            });
+                            ui.close();
+                        }
+                        ui.separator();
+                        if ui.button(tr(lang, "Copiar nome", "Copy name")).clicked() {
+                            event = Some(TableEvent::Command {
+                                view,
+                                command: TableCommand::CopyName,
+                            });
+                            ui.close();
+                        }
+                        if ui
+                            .button(tr(lang, "Selecionar tudo", "Select all"))
+                            .clicked()
+                        {
+                            event = Some(TableEvent::Command {
+                                view,
+                                command: TableCommand::SelectAll,
+                            });
+                            ui.close();
+                        }
+                        if ui.button(tr(lang, "Atualizar", "Refresh")).clicked() {
+                            event = Some(TableEvent::Command {
+                                view,
+                                command: TableCommand::Refresh,
+                            });
+                            ui.close();
                         }
                     });
                 });
-                row.col(|ui| {
-                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(entry.size_text())
-                                    .size(12.0)
-                                    .color(fg_muted),
-                            )
-                            .truncate(),
-                        );
-                    });
-                });
-                row.col(|ui| {
-                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(entry.date_text())
-                                    .size(12.0)
-                                    .color(fg_muted),
-                            )
-                            .truncate(),
-                        );
-                    });
-                });
-
-                let response = row.response();
-                if response.drag_started() {
-                    event = Some(TableEvent::DragStart { view });
-                } else if response.double_clicked() {
-                    event = Some(TableEvent::Open { view });
-                } else if response.clicked() {
-                    event = Some(TableEvent::Click {
-                        view,
-                        extend: modifiers.shift,
-                        toggle: modifiers.command,
-                    });
-                }
-
-                if ctx.drag_active
-                    && entry.is_dir()
-                    && pointer_pos.is_some_and(|pos| response.rect.contains(pos))
-                {
-                    hovered_dir = Some(view);
-                    response.ctx.layer_painter(layer_id).rect(
-                        response.rect,
-                        egui::CornerRadius::same(4),
-                        theme.accent().gamma_multiply(0.14),
-                        egui::Stroke::new(1.5, theme.accent()),
-                        egui::StrokeKind::Inside,
-                    );
-                }
-
-                response.context_menu(|ui| {
-                    ui.set_min_width(190.0);
-                    let open_label = if entry.is_dir() {
-                        tr(lang, "Abrir", "Open")
-                    } else {
-                        tr(lang, "Transferir", "Transfer")
-                    };
-                    if ui.button(open_label).clicked() {
-                        event = Some(TableEvent::Command {
-                            view,
-                            command: TableCommand::Open,
-                        });
-                        ui.close();
-                    }
-                    if ui.button(ctx.transfer_label).clicked() {
-                        event = Some(TableEvent::Command {
-                            view,
-                            command: TableCommand::Transfer,
-                        });
-                        ui.close();
-                    }
-                    ui.separator();
-                    if ui
-                        .button(tr(lang, "Recortar (Ctrl+X)", "Cut (Ctrl+X)"))
-                        .clicked()
-                    {
-                        event = Some(TableEvent::Command {
-                            view,
-                            command: TableCommand::Cut,
-                        });
-                        ui.close();
-                    }
-                    if ctx.can_paste
-                        && ui
-                            .button(tr(lang, "Colar (Ctrl+V)", "Paste (Ctrl+V)"))
-                            .clicked()
-                    {
-                        event = Some(TableEvent::Command {
-                            view,
-                            command: TableCommand::Paste,
-                        });
-                        ui.close();
-                    }
-                    if ui
-                        .button(tr(lang, "Renomear (F2)", "Rename (F2)"))
-                        .clicked()
-                    {
-                        event = Some(TableEvent::Command {
-                            view,
-                            command: TableCommand::Rename,
-                        });
-                        ui.close();
-                    }
-                    if ui
-                        .button(tr(lang, "Excluir (Del)", "Delete (Del)"))
-                        .clicked()
-                    {
-                        event = Some(TableEvent::Command {
-                            view,
-                            command: TableCommand::Delete,
-                        });
-                        ui.close();
-                    }
-                    if ui.button(tr(lang, "Nova pasta…", "New folder…")).clicked() {
-                        event = Some(TableEvent::Command {
-                            view,
-                            command: TableCommand::CreateDir,
-                        });
-                        ui.close();
-                    }
-                    if ui.button(tr(lang, "Novo arquivo…", "New file…")).clicked() {
-                        event = Some(TableEvent::Command {
-                            view,
-                            command: TableCommand::CreateFile,
-                        });
-                        ui.close();
-                    }
-                    if ui
-                        .button(tr(lang, "Propriedades…", "Properties…"))
-                        .clicked()
-                    {
-                        event = Some(TableEvent::Command {
-                            view,
-                            command: TableCommand::Properties,
-                        });
-                        ui.close();
-                    }
-                    ui.separator();
-                    if ui.button(tr(lang, "Copiar nome", "Copy name")).clicked() {
-                        event = Some(TableEvent::Command {
-                            view,
-                            command: TableCommand::CopyName,
-                        });
-                        ui.close();
-                    }
-                    if ui
-                        .button(tr(lang, "Selecionar tudo", "Select all"))
-                        .clicked()
-                    {
-                        event = Some(TableEvent::Command {
-                            view,
-                            command: TableCommand::SelectAll,
-                        });
-                        ui.close();
-                    }
-                    if ui.button(tr(lang, "Atualizar", "Refresh")).clicked() {
-                        event = Some(TableEvent::Command {
-                            view,
-                            command: TableCommand::Refresh,
-                        });
-                        ui.close();
-                    }
-                });
             });
-        });
+    });
 
     if let Some(key) = sort_click {
         event = Some(TableEvent::Sort(key));
