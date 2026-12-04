@@ -398,7 +398,10 @@ impl FileRskApp {
                     });
                     self.remote.path = cwd;
                     self.remote.loading = true;
-                    self.status = format!("Conectado a {host}:{port}");
+                    self.status = match self.lang {
+                        Lang::PtBr => format!("Conectado a {host}:{port}"),
+                        Lang::En => format!("Connected to {host}:{port}"),
+                    };
                     self.form.password.clear();
                     self.active = PaneKind::Remote;
                 }
@@ -408,8 +411,7 @@ impl FileRskApp {
                     self.remote.model.clear_selection();
                     self.remote.path = RemotePath::root();
                     self.remote.loading = false;
-                    self.status.clear();
-                    self.status.push_str("Desconectado");
+                    tr(self.lang, "Desconectado", "Disconnected").clone_into(&mut self.status);
                 }
                 Event::Listing { path, entries } => {
                     if self.remote.path != path {
@@ -466,7 +468,7 @@ impl FileRskApp {
     fn build_site(&self, name_override: Option<&str>) -> Result<Site, String> {
         let host = self.form.host.trim();
         if host.is_empty() {
-            return Err("informe o host".to_owned());
+            return Err(tr(self.lang, "Informe o host.", "Please enter a host.").to_owned());
         }
         let port = self
             .form
@@ -513,7 +515,10 @@ impl FileRskApp {
     }
 
     fn send_connect(&mut self, site: Site, password: String) {
-        self.status = format!("Conectando a {}:{}…", site.host, site.port);
+        self.status = match self.lang {
+            Lang::PtBr => format!("Conectando a {}:{}…", site.host, site.port),
+            Lang::En => format!("Connecting to {}:{}…", site.host, site.port),
+        };
         self.remote.loading = true;
         self.handle.send(Command::Connect {
             site,
@@ -566,10 +571,16 @@ impl FileRskApp {
             .is_none_or(|user| user == "anonymous");
         if password.is_empty() && !anonymous {
             // Sem credencial salva, religar exige senha: preenche tudo e aponta o campo.
-            self.status = format!(
-                "Informe a senha de {} e clique em Conectar",
-                recent.display_target()
-            );
+            self.status = match self.lang {
+                Lang::PtBr => format!(
+                    "Informe a senha de {} e clique em Conectar",
+                    recent.display_target()
+                ),
+                Lang::En => format!(
+                    "Enter the password for {} and click Connect",
+                    recent.display_target()
+                ),
+            };
             self.show_sites = false;
             return;
         }
@@ -597,7 +608,14 @@ impl FileRskApp {
 
     fn open_save_dialog(&mut self) {
         if self.form.host.trim().is_empty() {
-            self.error = Some("informe o host antes de salvar a conexão".to_owned());
+            self.error = Some(
+                tr(
+                    self.lang,
+                    "Informe o host antes de salvar a conexão.",
+                    "Please enter a host before saving the connection.",
+                )
+                .to_owned(),
+            );
             return;
         }
         self.save_site_name = if self.form.site_name.trim().is_empty() {
@@ -1934,7 +1952,7 @@ impl FileRskApp {
             return;
         };
         let local = matches!(state.target, RenameTarget::Local(_));
-        let name = match validate_entry_name(&state.inline.text, local) {
+        let name = match validate_entry_name(&state.inline.text, local, self.lang) {
             Ok(name) => name.to_owned(),
             Err(message) => {
                 self.error = Some(message.to_owned());
@@ -2486,7 +2504,7 @@ impl FileRskApp {
             return;
         }
         let local = state.pane == PaneKind::Local;
-        let name = match validate_entry_name(&state.inline.text, local) {
+        let name = match validate_entry_name(&state.inline.text, local, self.lang) {
             Ok(name) => name.to_owned(),
             Err(message) => {
                 self.error = Some(message.to_owned());
@@ -4331,20 +4349,28 @@ fn queue_metrics(queue: &[QueueRow]) -> (usize, usize, u64, u64) {
     (active, pending, up, down)
 }
 
-fn validate_entry_name(raw: &str, local: bool) -> Result<&str, &'static str> {
+fn validate_entry_name(raw: &str, local: bool, lang: Lang) -> Result<&str, &'static str> {
     let name = raw.trim();
     if name.is_empty() {
-        return Err("Informe um nome.");
+        return Err(tr(lang, "Informe um nome.", "Please enter a name."));
     }
     if name == "." || name == ".." {
-        return Err("Nome inválido.");
+        return Err(tr(lang, "Nome inválido.", "Invalid name."));
     }
     if name.contains('/') || name.contains('\\') || name.chars().any(char::is_control) {
-        return Err("O nome não pode conter barras ou caracteres de controle.");
+        return Err(tr(
+            lang,
+            "O nome não pode conter barras ou caracteres de controle.",
+            "Name cannot contain slashes or control characters.",
+        ));
     }
     if local {
         if name.contains(':') || name.ends_with('.') || name.ends_with(' ') {
-            return Err("Nome inválido para arquivo ou pasta no Windows.");
+            return Err(tr(
+                lang,
+                "Nome inválido para arquivo ou pasta no Windows.",
+                "Invalid Windows file or folder name.",
+            ));
         }
         let stem = name.split('.').next().unwrap_or(name);
         let upper = stem.to_ascii_uppercase();
@@ -4373,7 +4399,11 @@ fn validate_entry_name(raw: &str, local: bool) -> Result<&str, &'static str> {
                 | "LPT8"
                 | "LPT9"
         ) {
-            return Err("Nome reservado pelo Windows.");
+            return Err(tr(
+                lang,
+                "Nome reservado pelo Windows.",
+                "Reserved Windows name.",
+            ));
         }
     }
     Ok(name)
@@ -4385,29 +4415,29 @@ mod tests {
 
     #[test]
     fn validate_entry_name_accepts_valid_names() {
-        assert_eq!(validate_entry_name("docs", true), Ok("docs"));
+        assert_eq!(validate_entry_name("docs", true, Lang::PtBr), Ok("docs"));
         assert_eq!(
-            validate_entry_name("  relatorio.pdf  ", false),
+            validate_entry_name("  relatorio.pdf  ", false, Lang::En),
             Ok("relatorio.pdf")
         );
     }
 
     #[test]
     fn validate_entry_name_rejects_traversal_and_separators() {
-        assert!(validate_entry_name("", true).is_err());
-        assert!(validate_entry_name(".", true).is_err());
-        assert!(validate_entry_name("..", false).is_err());
-        assert!(validate_entry_name("a/b", false).is_err());
-        assert!(validate_entry_name("a\\b", true).is_err());
-        assert!(validate_entry_name("a\nb", false).is_err());
+        assert!(validate_entry_name("", true, Lang::PtBr).is_err());
+        assert!(validate_entry_name(".", true, Lang::En).is_err());
+        assert!(validate_entry_name("..", false, Lang::PtBr).is_err());
+        assert!(validate_entry_name("a/b", false, Lang::En).is_err());
+        assert!(validate_entry_name("a\\b", true, Lang::PtBr).is_err());
+        assert!(validate_entry_name("a\nb", false, Lang::En).is_err());
     }
 
     #[test]
     fn validate_entry_name_rejects_windows_reserved_for_local() {
-        assert!(validate_entry_name("CON", true).is_err());
-        assert!(validate_entry_name("nul.txt", true).is_err());
-        assert!(validate_entry_name("C:file", true).is_err());
-        assert!(validate_entry_name("file.", true).is_err());
-        assert!(validate_entry_name("CON", false).is_ok());
+        assert!(validate_entry_name("CON", true, Lang::PtBr).is_err());
+        assert!(validate_entry_name("nul.txt", true, Lang::En).is_err());
+        assert!(validate_entry_name("C:file", true, Lang::PtBr).is_err());
+        assert!(validate_entry_name("file.", true, Lang::En).is_err());
+        assert!(validate_entry_name("CON", false, Lang::En).is_ok());
     }
 }
