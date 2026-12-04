@@ -771,8 +771,15 @@ impl FileRskApp {
         }
     }
 
+    fn has_open_modal(&self) -> bool {
+        self.delete_dialog.is_some()
+            || self.properties_dialog.is_some()
+            || self.show_save_site
+            || self.error.is_some()
+    }
+
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
-        if ctx.egui_wants_keyboard_input() {
+        if self.has_open_modal() || ctx.egui_wants_keyboard_input() {
             return;
         }
         let keys = Shortcuts::read(ctx);
@@ -2489,25 +2496,77 @@ impl FileRskApp {
                 .as_ref()
                 .is_some_and(|c| c.pane == PaneKind::Local);
             if self.local.model.view().is_empty() && !has_inline_create {
-                ui.allocate_ui_with_layout(
+                let (empty_rect, empty_response) = ui.allocate_exact_size(
                     egui::vec2(ui.available_width(), table_height),
-                    Layout::top_down(Align::Center),
-                    |ui| {
-                        ui.add_space((table_height / 2.0 - 18.0).max(8.0));
-                        let message = if self.local.filter.trim().is_empty() {
-                            "Pasta vazia"
-                        } else {
-                            "Nada corresponde ao filtro"
-                        };
-                        ui.label(RichText::new(message).size(12.0).color(theme.fg_muted()));
-                    },
+                    Sense::click(),
                 );
+                if empty_response.clicked() || empty_response.secondary_clicked() {
+                    self.active = PaneKind::Local;
+                }
+                empty_response.context_menu(|ui| {
+                    ui.set_min_width(180.0);
+                    if ui.button("Nova pasta…").clicked() {
+                        create_dir = true;
+                        ui.close();
+                    }
+                    if self.cut_clipboard.is_some() && ui.button("Colar (Ctrl+V)").clicked() {
+                        event = Some(TableEvent::Command {
+                            view: 0,
+                            command: TableCommand::Paste,
+                        });
+                        ui.close();
+                    }
+                    if ui.button("Atualizar (F5)").clicked() {
+                        refresh = true;
+                        ui.close();
+                    }
+                });
+                ui.scope_builder(egui::UiBuilder::new().max_rect(empty_rect), |ui| {
+                    ui.allocate_ui_with_layout(
+                        empty_rect.size(),
+                        Layout::top_down(Align::Center),
+                        |ui| {
+                            ui.add_space((table_height / 2.0 - 18.0).max(8.0));
+                            let message = if self.local.filter.trim().is_empty() {
+                                "Pasta vazia"
+                            } else {
+                                "Nada corresponde ao filtro"
+                            };
+                            ui.label(RichText::new(message).size(12.0).color(theme.fg_muted()));
+                        },
+                    );
+                });
             } else {
                 // Retângulo fixo + clip: a tabela nunca invade o rodapé do painel.
-                let (table_rect, _) = ui.allocate_exact_size(
+                let (table_rect, table_response) = ui.allocate_exact_size(
                     egui::vec2(ui.available_width(), table_height),
-                    Sense::hover(),
+                    Sense::click(),
                 );
+                if table_response.secondary_clicked() {
+                    self.active = PaneKind::Local;
+                }
+                table_response.context_menu(|ui| {
+                    ui.set_min_width(180.0);
+                    if ui.button("Nova pasta…").clicked() {
+                        create_dir = true;
+                        ui.close();
+                    }
+                    if self.cut_clipboard.is_some() && ui.button("Colar (Ctrl+V)").clicked() {
+                        event = Some(TableEvent::Command {
+                            view: 0,
+                            command: TableCommand::Paste,
+                        });
+                        ui.close();
+                    }
+                    if ui.button("Selecionar tudo").clicked() {
+                        toggle_all = Some(true);
+                        ui.close();
+                    }
+                    if ui.button("Atualizar (F5)").clicked() {
+                        refresh = true;
+                        ui.close();
+                    }
+                });
                 let scroll_to = self.local_scroll_to.take();
                 ui.scope_builder(egui::UiBuilder::new().max_rect(table_rect), |ui| {
                     ui.set_clip_rect(table_rect);
@@ -2758,25 +2817,83 @@ impl FileRskApp {
                 .as_ref()
                 .is_some_and(|c| c.pane == PaneKind::Remote);
             if self.remote.model.view().is_empty() && !has_inline_create {
-                ui.allocate_ui_with_layout(
+                let (empty_rect, empty_response) = ui.allocate_exact_size(
                     egui::vec2(ui.available_width(), table_height),
-                    Layout::top_down(Align::Center),
-                    |ui| {
-                        ui.add_space((table_height / 2.0 - 18.0).max(8.0));
-                        let message = if self.remote.filter.trim().is_empty() {
-                            "Pasta vazia"
-                        } else {
-                            "Nada corresponde ao filtro"
-                        };
-                        ui.label(RichText::new(message).size(12.0).color(theme.fg_muted()));
-                    },
+                    Sense::click(),
                 );
+                if empty_response.clicked() || empty_response.secondary_clicked() {
+                    self.active = PaneKind::Remote;
+                }
+                empty_response.context_menu(|ui| {
+                    ui.set_min_width(180.0);
+                    if ui.button("Nova pasta…").clicked() {
+                        create_dir = true;
+                        ui.close();
+                    }
+                    if self.cut_clipboard.is_some()
+                        && self.connected.is_some()
+                        && ui.button("Colar (Ctrl+V)").clicked()
+                    {
+                        event = Some(TableEvent::Command {
+                            view: 0,
+                            command: TableCommand::Paste,
+                        });
+                        ui.close();
+                    }
+                    if ui.button("Atualizar (F5)").clicked() {
+                        refresh = true;
+                        ui.close();
+                    }
+                });
+                ui.scope_builder(egui::UiBuilder::new().max_rect(empty_rect), |ui| {
+                    ui.allocate_ui_with_layout(
+                        empty_rect.size(),
+                        Layout::top_down(Align::Center),
+                        |ui| {
+                            ui.add_space((table_height / 2.0 - 18.0).max(8.0));
+                            let message = if self.remote.filter.trim().is_empty() {
+                                "Pasta vazia"
+                            } else {
+                                "Nada corresponde ao filtro"
+                            };
+                            ui.label(RichText::new(message).size(12.0).color(theme.fg_muted()));
+                        },
+                    );
+                });
             } else {
                 // Retângulo fixo + clip, igual ao painel local: nada invade o rodapé.
-                let (table_rect, _) = ui.allocate_exact_size(
+                let (table_rect, table_response) = ui.allocate_exact_size(
                     egui::vec2(ui.available_width(), table_height),
-                    Sense::hover(),
+                    Sense::click(),
                 );
+                if table_response.secondary_clicked() {
+                    self.active = PaneKind::Remote;
+                }
+                table_response.context_menu(|ui| {
+                    ui.set_min_width(180.0);
+                    if ui.button("Nova pasta…").clicked() {
+                        create_dir = true;
+                        ui.close();
+                    }
+                    if self.cut_clipboard.is_some()
+                        && self.connected.is_some()
+                        && ui.button("Colar (Ctrl+V)").clicked()
+                    {
+                        event = Some(TableEvent::Command {
+                            view: 0,
+                            command: TableCommand::Paste,
+                        });
+                        ui.close();
+                    }
+                    if ui.button("Selecionar tudo").clicked() {
+                        toggle_all = Some(true);
+                        ui.close();
+                    }
+                    if ui.button("Atualizar (F5)").clicked() {
+                        refresh = true;
+                        ui.close();
+                    }
+                });
                 let scroll_to = self.remote_scroll_to.take();
                 ui.scope_builder(egui::UiBuilder::new().max_rect(table_rect), |ui| {
                     ui.set_clip_rect(table_rect);
@@ -3450,8 +3567,13 @@ impl Shortcuts {
             enter: input.key_pressed(egui::Key::Enter),
             escape: input.key_pressed(egui::Key::Escape),
             select_all: input.modifiers.command && input.key_pressed(egui::Key::A),
-            cut: input.modifiers.command && input.key_pressed(egui::Key::X),
-            paste: input.modifiers.command && input.key_pressed(egui::Key::V),
+            cut: (input.modifiers.command && input.key_pressed(egui::Key::X))
+                || input.events.iter().any(|e| matches!(e, egui::Event::Cut)),
+            paste: (input.modifiers.command && input.key_pressed(egui::Key::V))
+                || input
+                    .events
+                    .iter()
+                    .any(|e| matches!(e, egui::Event::Paste(_))),
             undo: input.modifiers.command && input.key_pressed(egui::Key::Z),
             toggle_queue: input.modifiers.command && input.key_pressed(egui::Key::P),
             save_site: input.modifiers.command && input.key_pressed(egui::Key::S),
