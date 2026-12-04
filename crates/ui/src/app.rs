@@ -9,7 +9,7 @@ use filersk_app::{AppHandle, Command, Event, LogLevel, QueueRow};
 use filersk_domain::{Entry, ItemId, RecentConnection, RemotePath, Site, SiteId, TransferState};
 
 use crate::assets;
-use crate::dirview::{self, DirModel, DirRow, TableCommand, TableEvent};
+use crate::dirview::{self, DirModel, DirRow, InlineRename, TableCommand, TableEvent};
 use crate::theme::Theme;
 use crate::widgets;
 
@@ -152,6 +152,65 @@ struct LogLine {
     message: String,
 }
 
+#[derive(Clone)]
+struct DragFiles {
+    source: PaneKind,
+    local_items: Vec<(PathBuf, bool)>,
+    remote_items: Vec<(RemotePath, bool)>,
+    label: String,
+}
+
+enum RenameTarget {
+    Local(PathBuf),
+    Remote(RemotePath),
+}
+
+struct InlineRenameState {
+    pane: PaneKind,
+    target: RenameTarget,
+    original_name: String,
+    inline: InlineRename,
+}
+
+enum DeleteItems {
+    Local(Vec<(PathBuf, bool)>),
+    Remote(Vec<(RemotePath, bool)>),
+}
+
+struct DeleteDialog {
+    items: DeleteItems,
+    summary: String,
+    has_dirs: bool,
+}
+
+enum PropertiesTarget {
+    Local {
+        path: PathBuf,
+        readonly: bool,
+    },
+    Remote {
+        path: RemotePath,
+        mode: u32,
+        octal_input: String,
+        server_reported: bool,
+    },
+}
+
+struct PropertiesDialog {
+    name: String,
+    location: String,
+    kind: String,
+    size: String,
+    modified: String,
+    target: PropertiesTarget,
+}
+
+struct CreateDirDialog {
+    pane: PaneKind,
+    name: String,
+    focus_pending: bool,
+}
+
 /// Estado da aplicação de UI.
 #[expect(
     clippy::struct_excessive_bools,
@@ -177,6 +236,15 @@ pub struct FileRskApp {
     show_queue: bool,
     show_save_site: bool,
     save_site_name: String,
+    inline_rename: Option<InlineRenameState>,
+    delete_dialog: Option<DeleteDialog>,
+    properties_dialog: Option<PropertiesDialog>,
+    create_dir_dialog: Option<CreateDirDialog>,
+    drag_payload: Option<DragFiles>,
+    local_hovered_dir: Option<usize>,
+    remote_hovered_dir: Option<usize>,
+    local_card_rect: Option<egui::Rect>,
+    remote_card_rect: Option<egui::Rect>,
     active: PaneKind,
     status: String,
     error: Option<String>,
@@ -231,6 +299,15 @@ impl FileRskApp {
             show_queue: true,
             show_save_site: false,
             save_site_name: String::new(),
+            inline_rename: None,
+            delete_dialog: None,
+            properties_dialog: None,
+            create_dir_dialog: None,
+            drag_payload: None,
+            local_hovered_dir: None,
+            remote_hovered_dir: None,
+            local_card_rect: None,
+            remote_card_rect: None,
             active: PaneKind::Local,
             status: "Pronto".to_owned(),
             error: None,
@@ -584,6 +661,9 @@ impl FileRskApp {
                 self.local.model.select_only(view);
                 self.open_local_selected();
             }
+            TableEvent::DragStart { view } => self.start_drag(PaneKind::Local, view),
+            TableEvent::RenameCommit => self.commit_inline_rename(),
+            TableEvent::RenameCancel => self.inline_rename = None,
             TableEvent::Sort(key) => self.local.model.toggle_sort(key),
             TableEvent::Command { view, command } => {
                 if !self.local.model.is_selected(view) {
@@ -592,6 +672,10 @@ impl FileRskApp {
                 match command {
                     TableCommand::Open => self.open_local_selected(),
                     TableCommand::Transfer => self.upload_selection(),
+                    TableCommand::Rename => self.start_inline_rename_view(PaneKind::Local, view),
+                    TableCommand::Delete => self.open_delete_selected(),
+                    TableCommand::CreateDir => self.open_create_dir_dialog(PaneKind::Local),
+                    TableCommand::Properties => self.open_properties(PaneKind::Local, view),
                     TableCommand::CopyName => {
                         if let Some((_, entry)) = self.local.model.row(view) {
                             ctx.copy_text(entry.name().to_owned());
@@ -616,6 +700,9 @@ impl FileRskApp {
                 self.remote.model.select_only(view);
                 self.open_remote_selected();
             }
+            TableEvent::DragStart { view } => self.start_drag(PaneKind::Remote, view),
+            TableEvent::RenameCommit => self.commit_inline_rename(),
+            TableEvent::RenameCancel => self.inline_rename = None,
             TableEvent::Sort(key) => self.remote.model.toggle_sort(key),
             TableEvent::Command { view, command } => {
                 if !self.remote.model.is_selected(view) {
@@ -624,6 +711,10 @@ impl FileRskApp {
                 match command {
                     TableCommand::Open => self.open_remote_selected(),
                     TableCommand::Transfer => self.transfer_selection(),
+                    TableCommand::Rename => self.start_inline_rename_view(PaneKind::Remote, view),
+                    TableCommand::Delete => self.open_delete_selected(),
+                    TableCommand::CreateDir => self.open_create_dir_dialog(PaneKind::Remote),
+                    TableCommand::Properties => self.open_properties(PaneKind::Remote, view),
                     TableCommand::CopyName => {
                         if let Some((_, entry)) = self.remote.model.row(view) {
                             ctx.copy_text(entry.path.as_str().to_owned());
@@ -644,22 +735,7 @@ impl FileRskApp {
         if ctx.egui_wants_keyboard_input() {
             return;
         }
-        let keys = ctx.input(|input| Shortcuts {
-            tab: input.key_pressed(egui::Key::Tab),
-            refresh: input.key_pressed(egui::Key::F5),
-            enter: input.key_pressed(egui::Key::Enter),
-            escape: input.key_pressed(egui::Key::Escape),
-            select_all: input.modifiers.command && input.key_pressed(egui::Key::A),
-            toggle_queue: input.modifiers.command && input.key_pressed(egui::Key::P),
-            save_site: input.modifiers.command && input.key_pressed(egui::Key::S),
-            up: input.key_pressed(egui::Key::ArrowUp),
-            down: input.key_pressed(egui::Key::ArrowDown),
-            home: input.key_pressed(egui::Key::Home),
-            end: input.key_pressed(egui::Key::End),
-            page_up: input.key_pressed(egui::Key::PageUp),
-            page_down: input.key_pressed(egui::Key::PageDown),
-            shift: input.modifiers.shift,
-        });
+        let keys = Shortcuts::read(ctx);
 
         if keys.select_all {
             match self.active {
@@ -667,12 +743,52 @@ impl FileRskApp {
                 PaneKind::Remote => self.remote.model.select_all(),
             }
         }
-        if keys.escape {
+        if keys.escape && self.drag_payload.take().is_none() {
             match self.active {
                 PaneKind::Local => self.local.model.clear_selection(),
                 PaneKind::Remote => self.remote.model.clear_selection(),
             }
         }
+        if keys.rename {
+            self.open_rename_selected();
+        }
+        if keys.delete {
+            self.open_delete_selected();
+        }
+        self.handle_navigation_shortcuts(&keys);
+        if keys.tab {
+            self.active = match self.active {
+                PaneKind::Local => PaneKind::Remote,
+                PaneKind::Remote => PaneKind::Local,
+            };
+        }
+        if keys.refresh {
+            match self.active {
+                PaneKind::Local => self.reload_local(),
+                PaneKind::Remote => {
+                    let path = self.remote.path.clone();
+                    self.remote.loading = true;
+                    self.handle.send(Command::ListDir(path));
+                }
+            }
+        }
+        if keys.enter {
+            match self.active {
+                PaneKind::Local => self.open_local_selected(),
+                PaneKind::Remote => self.open_remote_selected(),
+            }
+        }
+        if keys.toggle_queue {
+            self.queue_running = !self.queue_running;
+            self.handle
+                .send(Command::SetQueueRunning(self.queue_running));
+        }
+        if keys.save_site {
+            self.open_save_dialog();
+        }
+    }
+
+    fn handle_navigation_shortcuts(&mut self, keys: &Shortcuts) {
         if keys.up {
             match self.active {
                 PaneKind::Local => self.local.model.move_cursor(-1, keys.shift),
@@ -708,36 +824,6 @@ impl FileRskApp {
                 PaneKind::Local => self.local.model.move_to_edge(true, keys.shift),
                 PaneKind::Remote => self.remote.model.move_to_edge(true, keys.shift),
             }
-        }
-        if keys.tab {
-            self.active = match self.active {
-                PaneKind::Local => PaneKind::Remote,
-                PaneKind::Remote => PaneKind::Local,
-            };
-        }
-        if keys.refresh {
-            match self.active {
-                PaneKind::Local => self.reload_local(),
-                PaneKind::Remote => {
-                    let path = self.remote.path.clone();
-                    self.remote.loading = true;
-                    self.handle.send(Command::ListDir(path));
-                }
-            }
-        }
-        if keys.enter {
-            match self.active {
-                PaneKind::Local => self.open_local_selected(),
-                PaneKind::Remote => self.open_remote_selected(),
-            }
-        }
-        if keys.toggle_queue {
-            self.queue_running = !self.queue_running;
-            self.handle
-                .send(Command::SetQueueRunning(self.queue_running));
-        }
-        if keys.save_site {
-            self.open_save_dialog();
         }
     }
 
@@ -1517,6 +1603,679 @@ impl FileRskApp {
         }
     }
 
+    fn open_rename_selected(&mut self) {
+        let view = match self.active {
+            PaneKind::Local => {
+                (0..self.local.model.view().len()).find(|&view| self.local.model.is_selected(view))
+            }
+            PaneKind::Remote => {
+                if self.connected.is_none() {
+                    return;
+                }
+                (0..self.remote.model.view().len())
+                    .find(|&view| self.remote.model.is_selected(view))
+            }
+        };
+        if let Some(view) = view {
+            self.start_inline_rename_view(self.active, view);
+        }
+    }
+
+    fn start_inline_rename_view(&mut self, pane: PaneKind, view: usize) {
+        match pane {
+            PaneKind::Local => {
+                let Some((_, entry)) = self.local.model.row(view) else {
+                    return;
+                };
+                let original = entry.name.to_string();
+                self.inline_rename = Some(InlineRenameState {
+                    pane,
+                    target: RenameTarget::Local(entry.path.clone()),
+                    original_name: original.clone(),
+                    inline: InlineRename {
+                        view,
+                        text: original,
+                        focus_pending: true,
+                    },
+                });
+            }
+            PaneKind::Remote => {
+                if self.connected.is_none() {
+                    return;
+                }
+                let Some((_, entry)) = self.remote.model.row(view) else {
+                    return;
+                };
+                let original = entry.name.to_string();
+                self.inline_rename = Some(InlineRenameState {
+                    pane,
+                    target: RenameTarget::Remote(entry.path.clone()),
+                    original_name: original.clone(),
+                    inline: InlineRename {
+                        view,
+                        text: original,
+                        focus_pending: true,
+                    },
+                });
+            }
+        }
+    }
+
+    fn commit_inline_rename(&mut self) {
+        let Some(state) = self.inline_rename.take() else {
+            return;
+        };
+        let local = matches!(state.target, RenameTarget::Local(_));
+        let name = match validate_entry_name(&state.inline.text, local) {
+            Ok(name) => name.to_owned(),
+            Err(message) => {
+                self.error = Some(message.to_owned());
+                return;
+            }
+        };
+        if name == state.original_name {
+            return;
+        }
+        match state.target {
+            RenameTarget::Local(from) => {
+                let Some(parent) = from.parent() else {
+                    self.error = Some("Caminho inválido para renomear.".to_owned());
+                    return;
+                };
+                let to = parent.join(&name);
+                if to.exists() {
+                    self.error = Some(format!("Já existe um item chamado \"{name}\"."));
+                    return;
+                }
+                if let Err(error) = std::fs::rename(&from, &to) {
+                    self.error = Some(format!("Falha ao renomear: {error}"));
+                } else {
+                    self.status = format!("Renomeado para {name}");
+                    self.reload_local();
+                }
+            }
+            RenameTarget::Remote(from) => {
+                let parent = from.parent();
+                let Ok(to) = parent.join(&name) else {
+                    self.error = Some("Caminho remoto inválido.".to_owned());
+                    return;
+                };
+                self.remote.loading = true;
+                self.handle.send(Command::Rename { from, to });
+            }
+        }
+    }
+
+    fn open_delete_selected(&mut self) {
+        match self.active {
+            PaneKind::Local => {
+                let items: Vec<(PathBuf, bool)> = self
+                    .local
+                    .model
+                    .iter_selected()
+                    .map(|e| (e.path.clone(), e.is_dir))
+                    .collect();
+                if items.is_empty() {
+                    return;
+                }
+                let has_dirs = items.iter().any(|(_, is_dir)| *is_dir);
+                let summary = if items.len() == 1 {
+                    let name = self
+                        .local
+                        .model
+                        .iter_selected()
+                        .next()
+                        .map_or("item", |e| e.name.as_ref());
+                    format!("Excluir \"{name}\"?")
+                } else {
+                    format!("Excluir {} itens selecionados?", items.len())
+                };
+                self.delete_dialog = Some(DeleteDialog {
+                    items: DeleteItems::Local(items),
+                    summary,
+                    has_dirs,
+                });
+            }
+            PaneKind::Remote => {
+                if self.connected.is_none() {
+                    return;
+                }
+                let items: Vec<(RemotePath, bool)> = self
+                    .remote
+                    .model
+                    .iter_selected()
+                    .map(|e| (e.path.clone(), e.is_dir()))
+                    .collect();
+                if items.is_empty() {
+                    return;
+                }
+                let has_dirs = items.iter().any(|(_, is_dir)| *is_dir);
+                let summary = if items.len() == 1 {
+                    let name = self
+                        .remote
+                        .model
+                        .iter_selected()
+                        .next()
+                        .map_or("item", |e| e.name.as_ref());
+                    format!("Excluir \"{name}\" do servidor?")
+                } else {
+                    format!("Excluir {} itens selecionados do servidor?", items.len())
+                };
+                self.delete_dialog = Some(DeleteDialog {
+                    items: DeleteItems::Remote(items),
+                    summary,
+                    has_dirs,
+                });
+            }
+        }
+    }
+
+    fn draw_delete_dialog(&mut self, ui: &mut egui::Ui) {
+        let Some(dialog) = self.delete_dialog.take() else {
+            return;
+        };
+        let theme = self.theme;
+        let mut open = true;
+        let mut confirm = false;
+        let mut cancel = false;
+
+        egui::Window::new("Confirmar exclusão")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(360.0)
+            .show(ui.ctx(), |ui| {
+                ui.label(RichText::new(&dialog.summary).color(theme.fg_primary()));
+                if dialog.has_dirs {
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(
+                            "Pastas selecionadas serão excluídas com todo o seu conteúdo.",
+                        )
+                        .size(11.0)
+                        .color(theme.warning()),
+                    );
+                }
+                if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    confirm = true;
+                }
+                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    cancel = true;
+                }
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if widgets::primary_button(ui, theme, "Excluir").clicked() {
+                        confirm = true;
+                    }
+                    if widgets::ghost_button(ui, "Cancelar").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+
+        if cancel || !open {
+            return;
+        }
+        if confirm {
+            self.execute_delete(dialog.items);
+        } else {
+            self.delete_dialog = Some(dialog);
+        }
+    }
+
+    fn execute_delete(&mut self, items: DeleteItems) {
+        match items {
+            DeleteItems::Local(items) => {
+                let mut deleted = 0usize;
+                for (path, is_dir) in items {
+                    let result = if is_dir {
+                        std::fs::remove_dir_all(&path)
+                    } else {
+                        std::fs::remove_file(&path)
+                    };
+                    if let Err(error) = result {
+                        self.error = Some(format!("Falha ao excluir: {error}"));
+                        break;
+                    }
+                    deleted += 1;
+                }
+                if deleted > 0 {
+                    self.status = format!("{deleted} item(ns) excluído(s)");
+                    self.reload_local();
+                }
+            }
+            DeleteItems::Remote(items) => {
+                self.remote.loading = true;
+                self.handle.send(Command::DeleteRemote { items });
+            }
+        }
+    }
+
+    fn open_properties(&mut self, pane: PaneKind, view: usize) {
+        match pane {
+            PaneKind::Local => {
+                let Some((_, entry)) = self.local.model.row(view) else {
+                    return;
+                };
+                let readonly =
+                    std::fs::metadata(&entry.path).is_ok_and(|m| m.permissions().readonly());
+                let size = if entry.is_dir {
+                    "Pasta".to_owned()
+                } else {
+                    format!(
+                        "{} ({} bytes)",
+                        filersk_domain::entry::format_size(entry.size),
+                        entry.size
+                    )
+                };
+                self.properties_dialog = Some(PropertiesDialog {
+                    name: entry.name.to_string(),
+                    location: entry.path.to_string_lossy().into_owned(),
+                    kind: if entry.is_dir {
+                        "Pasta local".to_owned()
+                    } else {
+                        "Arquivo local".to_owned()
+                    },
+                    size,
+                    modified: entry.date_text.to_string(),
+                    target: PropertiesTarget::Local {
+                        path: entry.path.clone(),
+                        readonly,
+                    },
+                });
+            }
+            PaneKind::Remote => {
+                if self.connected.is_none() {
+                    return;
+                }
+                let Some((_, entry)) = self.remote.model.row(view) else {
+                    return;
+                };
+                let server_reported = entry.permissions.is_some();
+                let mode = entry
+                    .permissions
+                    .unwrap_or(if entry.is_dir() { 0o755 } else { 0o644 });
+                let size = if entry.is_dir() {
+                    "Pasta".to_owned()
+                } else {
+                    format!(
+                        "{} ({} bytes)",
+                        filersk_domain::entry::format_size(entry.size),
+                        entry.size
+                    )
+                };
+                self.properties_dialog = Some(PropertiesDialog {
+                    name: entry.name.to_string(),
+                    location: entry.path.as_str().to_owned(),
+                    kind: entry.kind_text.to_string(),
+                    size,
+                    modified: entry.date_text.to_string(),
+                    target: PropertiesTarget::Remote {
+                        path: entry.path.clone(),
+                        mode,
+                        octal_input: format!("{mode:03o}"),
+                        server_reported,
+                    },
+                });
+            }
+        }
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "diálogo de propriedades com metadados e grade de permissões CHMOD"
+    )]
+    fn draw_properties_dialog(&mut self, ui: &mut egui::Ui) {
+        let Some(mut dialog) = self.properties_dialog.take() else {
+            return;
+        };
+        let theme = self.theme;
+        let mut open = true;
+        let mut apply = false;
+        let mut close = false;
+
+        egui::Window::new("Propriedades")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(380.0)
+            .show(ui.ctx(), |ui| {
+                egui::Grid::new("props_info_grid")
+                    .num_columns(2)
+                    .spacing([12.0, 6.0])
+                    .show(ui, |ui| {
+                        ui.label(RichText::new("Nome").size(11.5).color(theme.fg_muted()));
+                        ui.label(RichText::new(&dialog.name).color(theme.fg_primary()));
+                        ui.end_row();
+                        ui.label(RichText::new("Caminho").size(11.5).color(theme.fg_muted()));
+                        ui.label(
+                            RichText::new(&dialog.location)
+                                .monospace()
+                                .size(11.5)
+                                .color(theme.fg_primary()),
+                        );
+                        ui.end_row();
+                        ui.label(RichText::new("Tipo").size(11.5).color(theme.fg_muted()));
+                        ui.label(RichText::new(&dialog.kind).color(theme.fg_primary()));
+                        ui.end_row();
+                        ui.label(RichText::new("Tamanho").size(11.5).color(theme.fg_muted()));
+                        ui.label(RichText::new(&dialog.size).color(theme.fg_primary()));
+                        ui.end_row();
+                        ui.label(RichText::new("Modificado").size(11.5).color(theme.fg_muted()));
+                        ui.label(RichText::new(&dialog.modified).color(theme.fg_primary()));
+                        ui.end_row();
+                    });
+
+                ui.add_space(8.0);
+                ui.separator();
+                ui.add_space(6.0);
+
+                match &mut dialog.target {
+                    PropertiesTarget::Local { readonly, .. } => {
+                        ui.label(
+                            RichText::new("Atributos (Windows)")
+                                .size(12.0)
+                                .strong()
+                                .color(theme.fg_primary()),
+                        );
+                        ui.add_space(4.0);
+                        ui.checkbox(readonly, "Somente leitura");
+                    }
+                    PropertiesTarget::Remote {
+                        mode,
+                        octal_input,
+                        server_reported,
+                        ..
+                    } => {
+                        ui.label(
+                            RichText::new("Permissões do arquivo (CHMOD)")
+                                .size(12.0)
+                                .strong()
+                                .color(theme.fg_primary()),
+                        );
+                        if !*server_reported {
+                            ui.label(
+                                RichText::new(
+                                    "Permissão atual não informada pelo servidor; exibindo padrão sugerido.",
+                                )
+                                .size(10.5)
+                                .color(theme.fg_dim()),
+                            );
+                        }
+                        ui.add_space(4.0);
+                        let before_mode = *mode;
+                        egui::Grid::new("chmod_grid")
+                            .num_columns(4)
+                            .spacing([14.0, 4.0])
+                            .show(ui, |ui| {
+                                ui.label("");
+                                ui.label(RichText::new("Ler").size(11.0).color(theme.fg_muted()));
+                                ui.label(RichText::new("Gravar").size(11.0).color(theme.fg_muted()));
+                                ui.label(
+                                    RichText::new("Executar").size(11.0).color(theme.fg_muted()),
+                                );
+                                ui.end_row();
+                                permission_row(ui, "Dono", mode, 0o400, 0o200, 0o100);
+                                permission_row(ui, "Grupo", mode, 0o040, 0o020, 0o010);
+                                permission_row(ui, "Público", mode, 0o004, 0o002, 0o001);
+                            });
+                        if *mode != before_mode {
+                            *octal_input = format!("{mode:03o}");
+                        }
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("Valor numérico:")
+                                    .size(11.5)
+                                    .color(theme.fg_muted()),
+                            );
+                            let edit = ui.add_sized(
+                                [72.0, 24.0],
+                                egui::TextEdit::singleline(octal_input).font(egui::TextStyle::Monospace),
+                            );
+                            if edit.changed()
+                                && let Ok(parsed) = u32::from_str_radix(octal_input.trim(), 8)
+                                && parsed <= 0o7777
+                            {
+                                *mode = parsed;
+                            }
+                        });
+                    }
+                }
+
+                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    close = true;
+                }
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if widgets::primary_button(ui, theme, "Aplicar").clicked() {
+                        apply = true;
+                    }
+                    if widgets::ghost_button(ui, "Fechar").clicked() {
+                        close = true;
+                    }
+                });
+            });
+
+        if close || !open {
+            return;
+        }
+        if apply {
+            self.apply_properties(dialog);
+        } else {
+            self.properties_dialog = Some(dialog);
+        }
+    }
+
+    fn apply_properties(&mut self, dialog: PropertiesDialog) {
+        match dialog.target {
+            PropertiesTarget::Local { path, readonly } => {
+                match std::fs::metadata(&path).map(|m| m.permissions()) {
+                    Ok(mut perms) => {
+                        perms.set_readonly(readonly);
+                        if let Err(error) = std::fs::set_permissions(&path, perms) {
+                            self.error = Some(format!("Falha ao aplicar atributos: {error}"));
+                        } else {
+                            "Atributos atualizados".clone_into(&mut self.status);
+                            self.reload_local();
+                        }
+                    }
+                    Err(error) => {
+                        self.error = Some(format!("Falha ao ler atributos: {error}"));
+                    }
+                }
+            }
+            PropertiesTarget::Remote {
+                path,
+                mode,
+                octal_input,
+                ..
+            } => {
+                let parsed = u32::from_str_radix(octal_input.trim(), 8).ok();
+                let Some(final_mode) = parsed.filter(|&m| m <= 0o7777).or(Some(mode)) else {
+                    self.error = Some("Valor octal inválido (use 000–7777).".to_owned());
+                    return;
+                };
+                self.remote.loading = true;
+                self.handle.send(Command::Chmod {
+                    path,
+                    mode: final_mode,
+                });
+            }
+        }
+    }
+
+    fn open_create_dir_dialog(&mut self, pane: PaneKind) {
+        if pane == PaneKind::Remote && self.connected.is_none() {
+            return;
+        }
+        self.create_dir_dialog = Some(CreateDirDialog {
+            pane,
+            name: String::new(),
+            focus_pending: true,
+        });
+    }
+
+    fn draw_create_dir_dialog(&mut self, ui: &mut egui::Ui) {
+        let Some(mut dialog) = self.create_dir_dialog.take() else {
+            return;
+        };
+        let theme = self.theme;
+        let mut open = true;
+        let mut submit = false;
+        let mut cancel = false;
+
+        let title = match dialog.pane {
+            PaneKind::Local => "Nova pasta local",
+            PaneKind::Remote => "Nova pasta remota",
+        };
+        egui::Window::new(title)
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(360.0)
+            .show(ui.ctx(), |ui| {
+                ui.label(
+                    RichText::new("Nome da pasta")
+                        .size(11.0)
+                        .color(theme.fg_muted()),
+                );
+                let response =
+                    ui.add_sized([320.0, 28.0], egui::TextEdit::singleline(&mut dialog.name));
+                if dialog.focus_pending {
+                    response.request_focus();
+                    dialog.focus_pending = false;
+                }
+                if ui.input(|i| i.key_pressed(egui::Key::Enter)) && response.lost_focus() {
+                    submit = true;
+                }
+                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    cancel = true;
+                }
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if widgets::primary_button(ui, theme, "Criar").clicked() {
+                        submit = true;
+                    }
+                    if widgets::ghost_button(ui, "Cancelar").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+
+        if cancel || !open {
+            return;
+        }
+        if submit {
+            self.submit_create_dir(dialog);
+        } else {
+            self.create_dir_dialog = Some(dialog);
+        }
+    }
+
+    fn submit_create_dir(&mut self, dialog: CreateDirDialog) {
+        let local = dialog.pane == PaneKind::Local;
+        let name = match validate_entry_name(&dialog.name, local) {
+            Ok(name) => name.to_owned(),
+            Err(message) => {
+                self.error = Some(message.to_owned());
+                self.create_dir_dialog = Some(dialog);
+                return;
+            }
+        };
+        match dialog.pane {
+            PaneKind::Local => {
+                let target = self.local.path.join(&name);
+                if target.exists() {
+                    self.error = Some(format!("Já existe um item chamado \"{name}\"."));
+                    self.create_dir_dialog = Some(dialog);
+                    return;
+                }
+                if let Err(error) = std::fs::create_dir(&target) {
+                    self.error = Some(format!("Falha ao criar pasta: {error}"));
+                } else {
+                    self.status = format!("Pasta \"{name}\" criada");
+                    self.reload_local();
+                }
+            }
+            PaneKind::Remote => {
+                let Ok(target) = self.remote.path.join(&name) else {
+                    self.error = Some("Caminho remoto inválido.".to_owned());
+                    self.create_dir_dialog = Some(dialog);
+                    return;
+                };
+                self.remote.loading = true;
+                self.handle.send(Command::CreateDir(target));
+            }
+        }
+    }
+
+    fn start_drag(&mut self, source: PaneKind, view: usize) {
+        match source {
+            PaneKind::Local => {
+                if !self.local.model.is_selected(view) {
+                    self.local.model.select_only(view);
+                }
+                let local_items: Vec<(PathBuf, bool)> = self
+                    .local
+                    .model
+                    .iter_selected()
+                    .map(|entry| (entry.path.clone(), entry.is_dir))
+                    .collect();
+                if local_items.is_empty() {
+                    return;
+                }
+                let label = if local_items.len() == 1 {
+                    self.local
+                        .model
+                        .iter_selected()
+                        .next()
+                        .map_or_else(|| "1 item".to_owned(), |e| e.name.to_string())
+                } else {
+                    format!("{} itens", local_items.len())
+                };
+                self.drag_payload = Some(DragFiles {
+                    source,
+                    local_items,
+                    remote_items: Vec::new(),
+                    label,
+                });
+            }
+            PaneKind::Remote => {
+                if self.connected.is_none() {
+                    return;
+                }
+                if !self.remote.model.is_selected(view) {
+                    self.remote.model.select_only(view);
+                }
+                let remote_items: Vec<(RemotePath, bool)> = self
+                    .remote
+                    .model
+                    .iter_selected()
+                    .map(|entry| (entry.path.clone(), entry.is_dir()))
+                    .collect();
+                if remote_items.is_empty() {
+                    return;
+                }
+                let label = if remote_items.len() == 1 {
+                    self.remote
+                        .model
+                        .iter_selected()
+                        .next()
+                        .map_or_else(|| "1 item".to_owned(), |e| e.name.to_string())
+                } else {
+                    format!("{} itens", remote_items.len())
+                };
+                self.drag_payload = Some(DragFiles {
+                    source,
+                    local_items: Vec::new(),
+                    remote_items,
+                    label,
+                });
+            }
+        }
+    }
+
     fn draw_error(&mut self, ui: &mut egui::Ui) {
         let Some(error) = self.error.clone() else {
             return;
@@ -1565,8 +2324,13 @@ impl FileRskApp {
                     egui::pos2(inner.min.x + width + gap, inner.min.y),
                     size,
                 );
+                self.local_card_rect = Some(left);
+                self.remote_card_rect = Some(right);
+                self.local_hovered_dir = None;
+                self.remote_hovered_dir = None;
                 self.draw_local_pane(ui, frame, left);
                 self.draw_remote_pane(ui, right);
+                self.handle_drag_and_drop(ui.ctx());
             });
     }
 
@@ -1577,11 +2341,14 @@ impl FileRskApp {
     fn draw_local_pane(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame, rect: egui::Rect) {
         let theme = self.theme;
         let active = self.active == PaneKind::Local;
+        let drag_active =
+            self.drag_payload.is_some() || ui.ctx().input(|i| !i.raw.hovered_files.is_empty());
         let mut event: Option<TableEvent> = None;
         let mut nav: Option<PathBuf> = None;
         let mut refresh = false;
         let mut up = false;
         let mut pick = false;
+        let mut create_dir = false;
         let mut filter_changed = false;
         let mut toggle_all: Option<bool> = None;
         let mut upload = false;
@@ -1599,6 +2366,11 @@ impl FileRskApp {
                     .clicked()
                 {
                     refresh = true;
+                }
+                if widgets::icon_button(ui, theme, crate::icons::FOLDER_PLUS, "Nova pasta")
+                    .clicked()
+                {
+                    create_dir = true;
                 }
                 if widgets::icon_button(
                     ui,
@@ -1683,14 +2455,23 @@ impl FileRskApp {
                 );
                 ui.scope_builder(egui::UiBuilder::new().max_rect(table_rect), |ui| {
                     ui.set_clip_rect(table_rect);
-                    event = dirview::draw_table(
+                    let inline_rename = self
+                        .inline_rename
+                        .as_mut()
+                        .filter(|r| r.pane == PaneKind::Local)
+                        .map(|r| &mut r.inline);
+                    let output = dirview::draw_table(
                         ui,
                         theme,
                         "local_table",
                         &self.local.model,
                         "Enviar",
                         table_height,
+                        drag_active,
+                        inline_rename,
                     );
+                    event = output.event;
+                    self.local_hovered_dir = output.hovered_dir;
                 });
             }
             if let Some(event) = event {
@@ -1750,6 +2531,9 @@ impl FileRskApp {
         if up {
             self.go_up_local();
         }
+        if create_dir {
+            self.open_create_dir_dialog(PaneKind::Local);
+        }
         if pick {
             // `set_parent` faz o diálogo ser *owned* pela janela principal: sem isso o
             // Explorer abre atrás do app, sem z-order garantido.
@@ -1773,9 +2557,12 @@ impl FileRskApp {
     fn draw_remote_pane(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
         let theme = self.theme;
         let active = self.active == PaneKind::Remote;
+        let drag_active =
+            self.drag_payload.is_some() || ui.ctx().input(|i| !i.raw.hovered_files.is_empty());
         let mut event: Option<TableEvent> = None;
         let mut refresh = false;
         let mut up = false;
+        let mut create_dir = false;
         let mut filter_changed = false;
         let mut toggle_all: Option<bool> = None;
         let mut download = false;
@@ -1794,6 +2581,12 @@ impl FileRskApp {
                     .clicked()
                 {
                     refresh = true;
+                }
+                if self.connected.is_some()
+                    && widgets::icon_button(ui, theme, crate::icons::FOLDER_PLUS, "Nova pasta")
+                        .clicked()
+                {
+                    create_dir = true;
                 }
                 if self.remote.loading {
                     ui.spinner();
@@ -1909,14 +2702,23 @@ impl FileRskApp {
                 );
                 ui.scope_builder(egui::UiBuilder::new().max_rect(table_rect), |ui| {
                     ui.set_clip_rect(table_rect);
-                    event = dirview::draw_table(
+                    let inline_rename = self
+                        .inline_rename
+                        .as_mut()
+                        .filter(|r| r.pane == PaneKind::Remote)
+                        .map(|r| &mut r.inline);
+                    let output = dirview::draw_table(
                         ui,
                         theme,
                         "remote_table",
                         &self.remote.model,
                         "Baixar",
                         table_height,
+                        drag_active,
+                        inline_rename,
                     );
+                    event = output.event;
+                    self.remote_hovered_dir = output.hovered_dir;
                 });
             }
             if let Some(event) = event {
@@ -1976,6 +2778,9 @@ impl FileRskApp {
         if up {
             self.go_up_remote();
         }
+        if create_dir {
+            self.open_create_dir_dialog(PaneKind::Remote);
+        }
         if let Some(recent) = recent_click {
             self.connect_recent(&recent);
         }
@@ -1996,6 +2801,304 @@ impl FileRskApp {
         self.remote.loading = true;
         self.handle.send(Command::ListDir(parent));
     }
+
+    fn handle_drag_and_drop(&mut self, ctx: &egui::Context) {
+        let pointer_pos = ctx.input(|i| i.pointer.hover_pos().or_else(|| i.pointer.interact_pos()));
+        let hovered_os = ctx.input(|i| !i.raw.hovered_files.is_empty());
+
+        if (self.drag_payload.is_some() || hovered_os)
+            && let Some(pos) = pointer_pos
+        {
+            self.paint_drop_target_border(ctx, pos);
+        }
+
+        if let Some(payload) = self.drag_payload.clone() {
+            if let Some(pos) = pointer_pos {
+                self.paint_drag_preview(ctx, pos, &payload);
+            }
+            let released = ctx.input(|i| i.pointer.any_released());
+            if released {
+                self.drag_payload = None;
+                if let Some(pos) = pointer_pos {
+                    self.complete_internal_drop(pos, payload);
+                }
+            }
+        }
+
+        let dropped: Vec<PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|file| file.path().to_path_buf())
+                .collect()
+        });
+        if !dropped.is_empty()
+            && let Some(pos) = pointer_pos
+        {
+            self.complete_os_drop(pos, dropped);
+        }
+    }
+
+    fn paint_drop_target_border(&self, ctx: &egui::Context, pos: egui::Pos2) {
+        let theme = self.theme;
+        let painter = ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::NULL.with("dnd_pane_highlight"),
+        ));
+        let target_rect =
+            if self.remote_card_rect.is_some_and(|r| r.contains(pos)) && self.connected.is_some() {
+                self.remote_card_rect
+            } else if self.local_card_rect.is_some_and(|r| r.contains(pos)) {
+                self.local_card_rect
+            } else {
+                None
+            };
+        if let Some(rect) = target_rect {
+            painter.rect_stroke(
+                rect,
+                CornerRadius::same(Theme::RADIUS_PANEL),
+                Stroke::new(2.0, theme.accent()),
+                egui::StrokeKind::Inside,
+            );
+        }
+    }
+
+    fn paint_drag_preview(&self, ctx: &egui::Context, pos: egui::Pos2, payload: &DragFiles) {
+        let theme = self.theme;
+        let action = self.describe_drop_action(pos, payload);
+        egui::Area::new(egui::Id::NULL.with("dnd_preview"))
+            .order(egui::Order::Tooltip)
+            .interactable(false)
+            .fixed_pos(pos + egui::vec2(14.0, 14.0))
+            .show(ctx, |ui| {
+                egui::Frame::NONE
+                    .fill(theme.bg_elevated())
+                    .stroke(Stroke::new(1.0, theme.accent()))
+                    .corner_radius(CornerRadius::same(Theme::RADIUS_CONTROL))
+                    .inner_margin(Margin::symmetric(10, 6))
+                    .show(ui, |ui| {
+                        ui.label(RichText::new(action).size(12.0).color(theme.fg_primary()));
+                    });
+            });
+    }
+
+    fn describe_drop_action(&self, pos: egui::Pos2, payload: &DragFiles) -> String {
+        let over_local = self.local_card_rect.is_some_and(|r| r.contains(pos));
+        let over_remote = self.remote_card_rect.is_some_and(|r| r.contains(pos));
+        match payload.source {
+            PaneKind::Local if over_remote && self.connected.is_some() => {
+                if let Some(view) = self.remote_hovered_dir
+                    && let Some((_, entry)) = self.remote.model.row(view)
+                {
+                    return format!("Enviar {} → {}", payload.label, entry.name);
+                }
+                format!("Enviar {} → {}", payload.label, self.remote.path)
+            }
+            PaneKind::Local if over_local => {
+                if let Some(view) = self.local_hovered_dir
+                    && let Some((_, entry)) = self.local.model.row(view)
+                {
+                    return format!("Mover {} → {}", payload.label, entry.name);
+                }
+                format!("Arrastando {}", payload.label)
+            }
+            PaneKind::Remote if over_local => {
+                if let Some(view) = self.local_hovered_dir
+                    && let Some((_, entry)) = self.local.model.row(view)
+                {
+                    return format!("Baixar {} → {}", payload.label, entry.name);
+                }
+                format!("Baixar {}", payload.label)
+            }
+            PaneKind::Remote if over_remote => {
+                if let Some(view) = self.remote_hovered_dir
+                    && let Some((_, entry)) = self.remote.model.row(view)
+                {
+                    return format!("Mover {} → {}", payload.label, entry.name);
+                }
+                format!("Arrastando {}", payload.label)
+            }
+            _ => format!("Arrastando {}", payload.label),
+        }
+    }
+
+    fn complete_internal_drop(&mut self, pos: egui::Pos2, payload: DragFiles) {
+        let over_local = self.local_card_rect.is_some_and(|r| r.contains(pos));
+        let over_remote = self.remote_card_rect.is_some_and(|r| r.contains(pos));
+
+        match payload.source {
+            PaneKind::Local if over_remote && self.connected.is_some() => {
+                let target_dir = self
+                    .remote_hovered_dir
+                    .and_then(|view| self.remote.model.row(view))
+                    .map_or_else(|| self.remote.path.clone(), |(_, e)| e.path.clone());
+                let files: Vec<PathBuf> = payload
+                    .local_items
+                    .into_iter()
+                    .filter(|(_, is_dir)| !*is_dir)
+                    .map(|(path, _)| path)
+                    .collect();
+                if files.is_empty() {
+                    "Envio de pastas inteiras ainda não suportado; selecione arquivos."
+                        .clone_into(&mut self.status);
+                    return;
+                }
+                self.handle.send(Command::Upload {
+                    local: files,
+                    remote_dir: target_dir,
+                });
+            }
+            PaneKind::Local if over_local => {
+                let Some(view) = self.local_hovered_dir else {
+                    return;
+                };
+                let Some((_, target_entry)) = self.local.model.row(view) else {
+                    return;
+                };
+                let target_dir = target_entry.path.clone();
+                let items: Vec<PathBuf> = payload
+                    .local_items
+                    .into_iter()
+                    .map(|(path, _)| path)
+                    .filter(|path| path != &target_dir)
+                    .collect();
+                self.move_local_items(&items, &target_dir);
+            }
+            PaneKind::Remote if over_local => {
+                let target_dir = self
+                    .local_hovered_dir
+                    .and_then(|view| self.local.model.row(view))
+                    .map_or_else(|| self.local.path.clone(), |(_, e)| e.path.clone());
+                let files: Vec<RemotePath> = payload
+                    .remote_items
+                    .into_iter()
+                    .filter(|(_, is_dir)| !*is_dir)
+                    .map(|(path, _)| path)
+                    .collect();
+                if files.is_empty() {
+                    "Download de pastas inteiras ainda não suportado; selecione arquivos."
+                        .clone_into(&mut self.status);
+                    return;
+                }
+                self.handle.send(Command::Download {
+                    remote: files,
+                    local_dir: target_dir,
+                });
+            }
+            PaneKind::Remote if over_remote => {
+                let Some(view) = self.remote_hovered_dir else {
+                    return;
+                };
+                let Some((_, target_entry)) = self.remote.model.row(view) else {
+                    return;
+                };
+                let target_dir = target_entry.path.clone();
+                let items: Vec<RemotePath> = payload
+                    .remote_items
+                    .into_iter()
+                    .map(|(path, _)| path)
+                    .filter(|path| path != &target_dir)
+                    .collect();
+                if !items.is_empty() {
+                    self.remote.loading = true;
+                    self.handle.send(Command::MoveRemote { items, target_dir });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn complete_os_drop(&mut self, pos: egui::Pos2, paths: Vec<PathBuf>) {
+        if paths.is_empty() {
+            return;
+        }
+        let over_remote = self.remote_card_rect.is_some_and(|r| r.contains(pos));
+        let over_local = self.local_card_rect.is_some_and(|r| r.contains(pos));
+
+        if over_remote && self.connected.is_some() {
+            let target_dir = self
+                .remote_hovered_dir
+                .and_then(|view| self.remote.model.row(view))
+                .map_or_else(|| self.remote.path.clone(), |(_, e)| e.path.clone());
+            let files: Vec<PathBuf> = paths.into_iter().filter(|p| !p.is_dir()).collect();
+            if files.is_empty() {
+                "Envio de pastas inteiras ainda não suportado; arraste arquivos."
+                    .clone_into(&mut self.status);
+                return;
+            }
+            self.handle.send(Command::Upload {
+                local: files,
+                remote_dir: target_dir,
+            });
+        } else if over_local {
+            let target_dir = self
+                .local_hovered_dir
+                .and_then(|view| self.local.model.row(view))
+                .map_or_else(|| self.local.path.clone(), |(_, e)| e.path.clone());
+            self.copy_dropped_files_local(&paths, &target_dir);
+        }
+    }
+
+    fn move_local_items(&mut self, items: &[PathBuf], target_dir: &Path) {
+        let mut moved = 0usize;
+        for src in items {
+            let Some(name) = src.file_name() else {
+                continue;
+            };
+            let dest = target_dir.join(name);
+            if src == &dest {
+                continue;
+            }
+            if dest.exists() {
+                self.error = Some(format!(
+                    "Já existe \"{}\" na pasta de destino.",
+                    name.to_string_lossy()
+                ));
+                break;
+            }
+            if let Err(error) = std::fs::rename(src, &dest) {
+                self.error = Some(format!("Falha ao mover: {error}"));
+                break;
+            }
+            moved += 1;
+        }
+        if moved > 0 {
+            self.status = format!("{moved} item(ns) movido(s)");
+            self.reload_local();
+        }
+    }
+
+    fn copy_dropped_files_local(&mut self, paths: &[PathBuf], target_dir: &Path) {
+        let mut copied = 0usize;
+        for src in paths {
+            if src.is_dir() {
+                continue;
+            }
+            let Some(name) = src.file_name() else {
+                continue;
+            };
+            let dest = target_dir.join(name);
+            if src == &dest {
+                continue;
+            }
+            if dest.exists() {
+                self.error = Some(format!(
+                    "Já existe \"{}\" na pasta de destino.",
+                    name.to_string_lossy()
+                ));
+                break;
+            }
+            if let Err(error) = std::fs::copy(src, &dest) {
+                self.error = Some(format!("Falha ao copiar arquivo: {error}"));
+                break;
+            }
+            copied += 1;
+        }
+        if copied > 0 {
+            self.status = format!("{copied} arquivo(s) copiado(s)");
+            self.reload_local();
+        }
+    }
 }
 
 impl eframe::App for FileRskApp {
@@ -2012,6 +3115,9 @@ impl eframe::App for FileRskApp {
         self.draw_log(ui);
         self.draw_sites(ui);
         self.draw_save_site(ui);
+        self.draw_delete_dialog(ui);
+        self.draw_properties_dialog(ui);
+        self.draw_create_dir_dialog(ui);
         self.draw_error(ui);
     }
 
@@ -2027,6 +3133,8 @@ impl eframe::App for FileRskApp {
 struct Shortcuts {
     tab: bool,
     refresh: bool,
+    rename: bool,
+    delete: bool,
     enter: bool,
     escape: bool,
     select_all: bool,
@@ -2039,6 +3147,29 @@ struct Shortcuts {
     page_up: bool,
     page_down: bool,
     shift: bool,
+}
+
+impl Shortcuts {
+    fn read(ctx: &egui::Context) -> Self {
+        ctx.input(|input| Self {
+            tab: input.key_pressed(egui::Key::Tab),
+            refresh: input.key_pressed(egui::Key::F5),
+            rename: input.key_pressed(egui::Key::F2),
+            delete: input.key_pressed(egui::Key::Delete),
+            enter: input.key_pressed(egui::Key::Enter),
+            escape: input.key_pressed(egui::Key::Escape),
+            select_all: input.modifiers.command && input.key_pressed(egui::Key::A),
+            toggle_queue: input.modifiers.command && input.key_pressed(egui::Key::P),
+            save_site: input.modifiers.command && input.key_pressed(egui::Key::S),
+            up: input.key_pressed(egui::Key::ArrowUp),
+            down: input.key_pressed(egui::Key::ArrowDown),
+            home: input.key_pressed(egui::Key::Home),
+            end: input.key_pressed(egui::Key::End),
+            page_up: input.key_pressed(egui::Key::PageUp),
+            page_down: input.key_pressed(egui::Key::PageDown),
+            shift: input.modifiers.shift,
+        })
+    }
 }
 
 /// Aplica o tema nos dois slots (claro e escuro) e força o ativo.
@@ -2182,4 +3313,107 @@ fn read_local(path: &Path) -> Vec<LocalEntry> {
         .collect();
 
     entries
+}
+
+fn permission_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    mode: &mut u32,
+    read_bit: u32,
+    write_bit: u32,
+    exec_bit: u32,
+) {
+    ui.label(label);
+    for bit in [read_bit, write_bit, exec_bit] {
+        let mut checked = (*mode & bit) != 0;
+        if ui.checkbox(&mut checked, "").changed() {
+            if checked {
+                *mode |= bit;
+            } else {
+                *mode &= !bit;
+            }
+        }
+    }
+    ui.end_row();
+}
+
+fn validate_entry_name(raw: &str, local: bool) -> Result<&str, &'static str> {
+    let name = raw.trim();
+    if name.is_empty() {
+        return Err("Informe um nome.");
+    }
+    if name == "." || name == ".." {
+        return Err("Nome inválido.");
+    }
+    if name.contains('/') || name.contains('\\') || name.chars().any(char::is_control) {
+        return Err("O nome não pode conter barras ou caracteres de controle.");
+    }
+    if local {
+        if name.contains(':') || name.ends_with('.') || name.ends_with(' ') {
+            return Err("Nome inválido para arquivo ou pasta no Windows.");
+        }
+        let stem = name.split('.').next().unwrap_or(name);
+        let upper = stem.to_ascii_uppercase();
+        if matches!(
+            upper.as_str(),
+            "CON"
+                | "PRN"
+                | "AUX"
+                | "NUL"
+                | "COM1"
+                | "COM2"
+                | "COM3"
+                | "COM4"
+                | "COM5"
+                | "COM6"
+                | "COM7"
+                | "COM8"
+                | "COM9"
+                | "LPT1"
+                | "LPT2"
+                | "LPT3"
+                | "LPT4"
+                | "LPT5"
+                | "LPT6"
+                | "LPT7"
+                | "LPT8"
+                | "LPT9"
+        ) {
+            return Err("Nome reservado pelo Windows.");
+        }
+    }
+    Ok(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_entry_name_accepts_valid_names() {
+        assert_eq!(validate_entry_name("docs", true), Ok("docs"));
+        assert_eq!(
+            validate_entry_name("  relatorio.pdf  ", false),
+            Ok("relatorio.pdf")
+        );
+    }
+
+    #[test]
+    fn validate_entry_name_rejects_traversal_and_separators() {
+        assert!(validate_entry_name("", true).is_err());
+        assert!(validate_entry_name(".", true).is_err());
+        assert!(validate_entry_name("..", false).is_err());
+        assert!(validate_entry_name("a/b", false).is_err());
+        assert!(validate_entry_name("a\\b", true).is_err());
+        assert!(validate_entry_name("a\nb", false).is_err());
+    }
+
+    #[test]
+    fn validate_entry_name_rejects_windows_reserved_for_local() {
+        assert!(validate_entry_name("CON", true).is_err());
+        assert!(validate_entry_name("nul.txt", true).is_err());
+        assert!(validate_entry_name("C:file", true).is_err());
+        assert!(validate_entry_name("file.", true).is_err());
+        assert!(validate_entry_name("CON", false).is_ok());
+    }
 }

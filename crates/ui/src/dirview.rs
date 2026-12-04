@@ -525,11 +525,23 @@ mod tests {
     }
 }
 
+/// Estado da renomeação inline diretamente na linha da tabela.
+#[derive(Clone, Debug)]
+pub struct InlineRename {
+    pub view: usize,
+    pub text: String,
+    pub focus_pending: bool,
+}
+
 /// Ação disparada por um menu de contexto da tabela.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum TableCommand {
     Open,
     Transfer,
+    Rename,
+    Delete,
+    CreateDir,
+    Properties,
     CopyName,
     SelectAll,
     Refresh,
@@ -546,11 +558,23 @@ pub enum TableEvent {
     Open {
         view: usize,
     },
+    DragStart {
+        view: usize,
+    },
+    RenameCommit,
+    RenameCancel,
     Sort(SortKey),
     Command {
         view: usize,
         command: TableCommand,
     },
+}
+
+/// Resultado de um frame de renderização da tabela.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct TableOutput {
+    pub event: Option<TableEvent>,
+    pub hovered_dir: Option<usize>,
 }
 
 /// Desenha a tabela virtualizada de um painel.
@@ -559,7 +583,8 @@ pub enum TableEvent {
 /// `TableRow::set_selected`. Retorna no máximo um evento por frame.
 #[expect(
     clippy::too_many_lines,
-    reason = "cabeçalho, linhas virtualizadas e menu de contexto no mesmo fluxo"
+    clippy::too_many_arguments,
+    reason = "cabeçalho, linhas virtualizadas, renomeação inline e menu de contexto no mesmo fluxo"
 )]
 pub fn draw_table<E: DirRow>(
     ui: &mut egui::Ui,
@@ -568,12 +593,26 @@ pub fn draw_table<E: DirRow>(
     model: &DirModel<E>,
     transfer_label: &str,
     height: f32,
-) -> Option<TableEvent> {
+    drag_active: bool,
+    mut inline_rename: Option<&mut InlineRename>,
+) -> TableOutput {
     use egui_extras::{Column, TableBuilder};
 
     let modifiers = ui.input(|input| input.modifiers);
+    let pointer_pos = if drag_active {
+        ui.input(|input| {
+            input
+                .pointer
+                .hover_pos()
+                .or_else(|| input.pointer.interact_pos())
+        })
+    } else {
+        None
+    };
+    let layer_id = ui.layer_id();
     let mut event: Option<TableEvent> = None;
     let mut sort_click: Option<SortKey> = None;
+    let mut hovered_dir: Option<usize> = None;
     let rows = model.view().len();
     // `height` é a caixa total do painel reservada para a tabela: o cabeçalho e a linha
     // separadora cabem dentro dela, e o corpo rola no que sobrar. O corpo é arredondado para
@@ -584,7 +623,7 @@ pub fn draw_table<E: DirRow>(
 
     let builder = TableBuilder::new(ui)
         .id_salt(id_salt)
-        .sense(egui::Sense::click())
+        .sense(egui::Sense::click_and_drag())
         .striped(true)
         .auto_shrink([false, true])
         .min_scrolled_height(body_height)
@@ -627,8 +666,28 @@ pub fn draw_table<E: DirRow>(
                 row.col(|ui| {
                     ui.horizontal(|ui| {
                         crate::widgets::kind_icon(ui, theme, entry.is_dir());
-                        let text = egui::RichText::new(entry.name()).color(theme.fg_primary());
-                        ui.add(egui::Label::new(text).truncate());
+                        if let Some(rename) =
+                            inline_rename.as_deref_mut().filter(|r| r.view == view)
+                        {
+                            let edit = ui.add_sized(
+                                [ui.available_width(), crate::theme::Theme::ROW_HEIGHT - 4.0],
+                                egui::TextEdit::singleline(&mut rename.text),
+                            );
+                            if rename.focus_pending {
+                                edit.request_focus();
+                                rename.focus_pending = false;
+                            }
+                            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                            let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                            if escape {
+                                event = Some(TableEvent::RenameCancel);
+                            } else if enter || edit.lost_focus() {
+                                event = Some(TableEvent::RenameCommit);
+                            }
+                        } else {
+                            let text = egui::RichText::new(entry.name()).color(theme.fg_primary());
+                            ui.add(egui::Label::new(text).truncate());
+                        }
                     });
                 });
                 row.col(|ui| {
@@ -653,7 +712,9 @@ pub fn draw_table<E: DirRow>(
                 });
 
                 let response = row.response();
-                if response.double_clicked() {
+                if response.drag_started() {
+                    event = Some(TableEvent::DragStart { view });
+                } else if response.double_clicked() {
                     event = Some(TableEvent::Open { view });
                 } else if response.clicked() {
                     event = Some(TableEvent::Click {
@@ -661,6 +722,20 @@ pub fn draw_table<E: DirRow>(
                         extend: modifiers.shift,
                         toggle: modifiers.command,
                     });
+                }
+
+                if drag_active
+                    && entry.is_dir()
+                    && pointer_pos.is_some_and(|pos| response.rect.contains(pos))
+                {
+                    hovered_dir = Some(view);
+                    response.ctx.layer_painter(layer_id).rect(
+                        response.rect,
+                        egui::CornerRadius::same(4),
+                        theme.accent().gamma_multiply(0.14),
+                        egui::Stroke::new(1.5, theme.accent()),
+                        egui::StrokeKind::Inside,
+                    );
                 }
 
                 response.context_menu(|ui| {
@@ -681,6 +756,35 @@ pub fn draw_table<E: DirRow>(
                         event = Some(TableEvent::Command {
                             view,
                             command: TableCommand::Transfer,
+                        });
+                        ui.close();
+                    }
+                    ui.separator();
+                    if ui.button("Renomear (F2)").clicked() {
+                        event = Some(TableEvent::Command {
+                            view,
+                            command: TableCommand::Rename,
+                        });
+                        ui.close();
+                    }
+                    if ui.button("Excluir (Del)").clicked() {
+                        event = Some(TableEvent::Command {
+                            view,
+                            command: TableCommand::Delete,
+                        });
+                        ui.close();
+                    }
+                    if ui.button("Nova pasta…").clicked() {
+                        event = Some(TableEvent::Command {
+                            view,
+                            command: TableCommand::CreateDir,
+                        });
+                        ui.close();
+                    }
+                    if ui.button("Propriedades…").clicked() {
+                        event = Some(TableEvent::Command {
+                            view,
+                            command: TableCommand::Properties,
                         });
                         ui.close();
                     }
@@ -711,9 +815,9 @@ pub fn draw_table<E: DirRow>(
         });
 
     if let Some(key) = sort_click {
-        return Some(TableEvent::Sort(key));
+        event = Some(TableEvent::Sort(key));
     }
-    event
+    TableOutput { event, hovered_dir }
 }
 
 fn sort_header(
