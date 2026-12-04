@@ -1093,7 +1093,7 @@ dependencies = [
 
 [[package]]
 name = "filersk"
-version = "1.0.8"
+version = "1.0.9"
 dependencies = [
  "eframe",
  "filersk-app",
@@ -1107,7 +1107,7 @@ dependencies = [
 
 [[package]]
 name = "filersk-app"
-version = "1.0.8"
+version = "1.0.9"
 dependencies = [
  "filersk-domain",
  "filersk-engine",
@@ -1126,7 +1126,7 @@ dependencies = [
 
 [[package]]
 name = "filersk-domain"
-version = "1.0.8"
+version = "1.0.9"
 dependencies = [
  "jiff",
  "thiserror 2.0.21",
@@ -1135,7 +1135,7 @@ dependencies = [
 
 [[package]]
 name = "filersk-engine"
-version = "1.0.8"
+version = "1.0.9"
 dependencies = [
  "filersk-domain",
  "filersk-protocol",
@@ -1150,7 +1150,7 @@ dependencies = [
 
 [[package]]
 name = "filersk-protocol"
-version = "1.0.8"
+version = "1.0.9"
 dependencies = [
  "filersk-domain",
  "rustls",
@@ -1165,7 +1165,7 @@ dependencies = [
 
 [[package]]
 name = "filersk-store"
-version = "1.0.8"
+version = "1.0.9"
 dependencies = [
  "filersk-domain",
  "rusqlite",
@@ -1176,7 +1176,7 @@ dependencies = [
 
 [[package]]
 name = "filersk-ui"
-version = "1.0.8"
+version = "1.0.9"
 dependencies = [
  "eframe",
  "egui",
