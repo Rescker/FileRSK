@@ -54,7 +54,8 @@ Versões são **referência de dez/2026**; confirme no crates.io antes de pinar 
 | Segredos em RAM | `secrecy` + `zeroize` | 0.10 / 1.9 | `Debug` redigido, wipe no drop | `String` pura |
 | Erros | `thiserror` (lib) + `anyhow` (bin) | 2 / 1 | erro tipado no domínio, contexto na borda | `anyhow` em tudo |
 | Log | `tracing` + `tracing-subscriber` + `tracing-appender` | 0.1 / 0.3 | spans estruturados, rotação | `log` + `env_logger` |
-| Dialogs | `rfd` | 0.18.0 | nativo Windows | dialog customizado |
+| Dialogs | `rfd` | 0.18.0 | nativo Windows, `set_parent` para z-order | dialog customizado |
+| Ícones | `egui-phosphor` (subset) | 0.15 | glifos Phosphor, recorte em compilação (~KB) | PNGs por ícone, Lucide sem crate |
 | DnD saída | `drag` | 2.1 | OLE no Windows | sem suporte |
 | Ícones de arquivo | `file_icon_provider` | 1 | ícone nativo via shell | mapa fixo por extensão |
 | Ordenação | `natord` | 1.0 | ordem natural (`file2` < `file10`) | `str::cmp` |
@@ -172,6 +173,11 @@ pub enum Command {
     SetBandwidthLimit { direction: Direction, bps: Option<u64> },
 
     ResolveConflict { item: ItemId, decision: ConflictDecision, apply_to_all: bool },
+    LoadSites,
+    SaveSite { site: Site, password: Option<String> },
+    DeleteSite(SiteId),
+    LoadRecents,
+    ClearRecents,
     Shutdown,
 }
 
@@ -184,6 +190,8 @@ pub enum Event {
     Conflict(ConflictPrompt),
     Log(LogLine),
     AppError(AppError),
+    Sites(Vec<Site>),
+    Recents(Vec<RecentConnection>),
 }
 ```
 
@@ -423,24 +431,25 @@ Tokens em `crates/ui/src/theme.rs`; widgets não usam literais.
 
 | Token | Claro | Escuro | Uso |
 |---|---|---|---|
-| `bg.app` | `#F7F8FA` | `#111318` | fundo da janela |
-| `bg.panel` | `#FFFFFF` | `#181B21` | painéis e tabela |
-| `bg.hover` | `#EEF1F5` | `#22262E` | hover de linha |
-| `bg.selected` | `#E3EDFF` | `#1E3355` | seleção |
-| `border` | `#E2E5EA` | `#2A2F38` | divisórias 1 px |
-| `fg.primary` | `#1B1F24` | `#E8EAED` | texto |
-| `fg.muted` | `#667085` | `#9AA1AC` | secundário |
+| `bg.app` | `#EEF1F5` | `#0B0E13` | fundo da janela |
+| `bg.panel` | `#FFFFFF` | `#12161D` | painéis e cartões |
+| `bg.elevated` | `#F7F9FC` | `#171C25` | janelas, menus, cabeçalho |
+| `bg.hover` | `#E8EDF4` | `#1B222C` | hover de linha |
+| `bg.selected` | `#D7E6FF` | `#1E3A5F` | seleção |
+| `border` | `#DDE3EB` | `#232A35` | divisórias 1 px |
+| `fg.primary` | `#1B1F24` | `#E6EAF2` | texto |
+| `fg.muted` | `#5E6A7A` | `#8B95A5` | secundário |
 | `accent` | `#2563EB` | `#4C8DFF` | ação primária, progresso |
-| `success` | `#12805C` | `#3DDC97` | concluído |
+| `success` | `#12805C` | `#3DDC97` | concluído, TLS |
 | `warning` | `#B45309` | `#F5A524` | conflito/pausa |
 | `error` | `#C0362C` | `#FF6B6B` | falha |
 
-- Grade de 4 px; espaçamentos 4/8/12/16/24; raio 6 px (8 em cartões); borda 1 px.
-- Tipografia: Segoe UI Variable (Windows), fallback Inter embutida; base 13 px, título 15 px,
-  mono 12 px para log. Altura de linha da tabela: 28 px (compacta 24, confortável 32).
-- Ícones Lucide/Phosphor 16 px, traço 1,5; sem emoji na UI.
-- Sem gradientes, sem sombra pesada, sem animação > 150 ms. Tema segue o SO, com override manual.
-- Densidade configurável (compacta/confortável); a escolha persiste.
+- Grade de 4 px; espaçamentos 4/8/12/16/24; raio 10 px em cartões e 6 px em controles;
+  borda 1 px. Tabela com faixa alternada (`bg.stripe`) e seleção de linha inteira.
+- Tipografia: Segoe UI Variable (Windows), fallback do provider de fontes do sistema; base
+  13 px, título 15 px, mono 12 px para log. Altura de linha da tabela: 28 px.
+- Ícones Phosphor (`egui-phosphor`, subset compilado) centralizados pela fonte; sem emoji na UI.
+- Sem gradientes, sem sombra pesada, animação ≤ 120 ms. Tema segue o SO, com override manual.
 
 ### 8.3 Modelo de diretório
 
@@ -456,48 +465,74 @@ pub struct Entry {
     pub kind_text: Arc<str>,
 }
 
-pub struct DirModel {
-    pub entries: Arc<Vec<Entry>>,   // trocado inteiro quando listing chega
-    pub view: Vec<u32>,             // índices filtrados/ordenados
-    pub selection: BTreeSet<u32>,
-    pub anchor: Option<usize>,
-    pub sort: (SortKey, bool),
-    pub filter: String,
-    pub scroll_to: Option<usize>,
+pub trait DirRow {
+    fn name(&self) -> &str;
+    fn is_dir(&self) -> bool;
+    fn size(&self) -> u64;
+    fn modified(&self) -> Option<i64>;
+    fn size_text(&self) -> &str;
+    fn date_text(&self) -> &str;
+}
+
+pub struct DirModel<E> {
+    entries: Vec<E>,                // trocado inteiro quando o listing chega
+    view: Vec<u32>,                 // índices filtrados/ordenados (posição da tabela)
+    positions: Vec<u32>,            // índice de origem → posição na visão
+    selection: BTreeSet<u32>,       // índices de origem: sobrevive a ordenar/filtrar
+    anchor: Option<u32>,
+    cursor: Option<u32>,
+    sort: SortKey,
+    ascending: bool,
+    filter: String,
 }
 ```
 
 - `view` é reconstruído no evento de listing/filtro/sort, **não** por frame.
 - Tabela usa `TableBuilder::body.rows`; só linhas visíveis viram widgets.
-- Colunas: Nome, Tamanho, Modificado, Tipo, Permissões (opcional). Cabeçalho clicável ordena;
+- Colunas: Nome, Tamanho, Modificado. Cabeçalho clicável ordena (clique alterna direção);
   pastas primeiro; ordenação natural.
-- Seleção: clique, Ctrl+clique, Shift+clique, Ctrl+A; âncora preservada.
-- Ícones: pasta/arquivo nativo via shell, cache por extensão.
+- Seleção: clique, Ctrl+clique (alterna), Shift+clique (intervalo pela visão), Ctrl+A;
+  âncora e cursor preservados; setas, Home/End e PageUp/PageDown navegam.
+- Ícones de pasta/arquivo desenhados com `painter` (sem dependência de shell no MVP).
 
 ### 8.4 Interação
 
-- Duplo clique: entra em pasta / transfere arquivo. Enter idem.
+- Duplo clique: entra em pasta / transfere arquivo. Enter idem, no painel ativo (`Tab` alterna).
+- Menu de contexto da linha: abrir/transferir, copiar nome/caminho, selecionar tudo, atualizar.
+- Filtro por nome em cada painel, case-insensitive e sem alocar por item.
+- Seleção de linha inteira com faixa alternada; rodapé mostra itens, selecionados e bytes.
 - DnD interno: payload `DragFiles { paths, direction }`; drop em pasta move/transfere; drop no
   vazio usa o diretório atual. DnD do SO de entrada via `raw.dropped_files`; saída via `drag`.
-- Fila: arrastar para reordenar; prioridade por menu de contexto; pausar/retomar/cancelar por item.
+- Fila: arrastar para reordenar; prioridade por menu de contexto; pausar/retomar/cancelar por item;
+  divisória arrastável, com teto de 55% da altura para nunca cobrir o painel duplo.
+- Rodapé de cada painel mostra o total de itens e, havendo seleção, o tamanho selecionado;
+  a contagem de selecionados fica só na barra de status.
+- Senha: campo mascarado com botão de olho (mostrar/ocultar) dentro do formulário de conexão.
+- Botões de ícone têm contorno cinza permanente; hover/clique mudam fundo e contorno, sem halo
+  colorido. O seletor de pasta é owned pela janela principal (`rfd::FileDialog::set_parent`),
+  então abre à frente do app.
 - Diálogo de conflito: origem/destino lado a lado, tamanho/data, ações e "aplicar a todos".
-- Status bar: conexão, TLS, tipo (Auto/ASCII/Binário), conexões usadas/limite, itens na fila,
-  velocidades agregadas.
-- Log: painel inferior com filtro, limpar, copiar, abrir arquivo.
+- Status bar: conexão, TLS, conexões usadas/limite, itens na fila, velocidades agregadas e
+  seleção do painel ativo; botão oculta/reexibe o painel da fila.
+- Log: janela com filtro por nível, limpar e rolagem fixa no fim.
+- Conexões recentes: menu no topo e atalhos no painel remoto vazio; religar preenche o formulário
+  e usa a credencial do perfil salvo quando existir.
 
 ### 8.5 Atalhos essenciais
 
+Implementados no MVP atual (funcionam fora de campos de texto):
+
 | Tecla | Ação | Tecla | Ação |
 |---|---|---|---|
-| `F2` | renomear | `F5` | atualizar painel |
-| `Tab` | alternar painel | `Enter` | abrir/transferir |
-| `Delete` | excluir | `Ctrl+P` | processar/pausar fila |
-| `Ctrl+S` | site manager | `Ctrl+R` | reconectar |
-| `Ctrl+T` | nova aba | `Ctrl+W` | fechar aba |
-| `Ctrl+B` | bookmark | `Ctrl+I` | filtros |
-| `Ctrl+E` | edição remota | `Ctrl+O` | comparar diretórios |
-| `Ctrl+U` | preservar timestamps | `Ctrl+Y` | sync browsing |
-| `Alt+↓` | transferir seleção | `Esc` | cancelar diálogo |
+| `Tab` | alternar painel ativo | `Enter` | abrir pasta / transferir arquivo |
+| `F5` | atualizar painel ativo | `Esc` | limpar seleção |
+| `Ctrl+A` | selecionar tudo no painel | `Ctrl+S` | salvar site atual |
+| `↑` / `↓` | mover cursor | `Shift+↑/↓` | estender seleção |
+| `Home` / `End` | primeiro / último | `PageUp/PageDown` | página acima/abaixo |
+| `Ctrl+P` | pausar/retomar fila | duplo clique | abrir/transferir |
+
+Atalhos planejados para o v1 (renomear, excluir, abas, sincronização) continuam no roadmap;
+nenhum deles deve aparecer na UI antes de existir o comando correspondente.
 
 ### 8.6 Acessibilidade e i18n
 
@@ -723,6 +758,8 @@ Template:
 | ADR-011 | Alvo `x86_64-pc-windows-gnu` (MinGW) no desenvolvimento | aceito |
 | ADR-012 | Commits em pt-BR com escopo obrigatório (commitlint) | aceito |
 | ADR-013 | `keyring` 3.6 com feature `windows-native` em vez de `keyring-core` | aceito |
+| ADR-014 | Conexões recentes em SQLite (schema v2) e modelo de seleção por índice de origem | aceito |
+| ADR-015 | Ícones Phosphor via `egui-phosphor` com subset em compilação | aceito |
 
 ---
 
@@ -756,6 +793,37 @@ Template:
 - **Consequências:** API simples (`Entry::new`/`set_password`/`get_password`); ao portar para
   Linux/macOS será necessário trocar a feature, não o código.
 - **Alternativas:** `keyring-core` (mais peças), senha em arquivo (rejeitado).
+
+### ADR-014 — Conexões recentes e seleção múltipla
+- **Status:** aceito (2026-12-03)
+- **Contexto:** a UI não guardava conexões usadas e a seleção de arquivos era limitada a uma
+  linha por clique; ordenar/filtrar perdia a seleção. Salvar o mesmo perfil duas vezes criava
+  duplicatas no Site Manager.
+- **Decisão:**
+  - Schema v2 com `recent_connections` (chave natural host/porta/protocolo/usuário, `site_id`,
+    contador de uso e último uso). Nenhum segredo: a senha continua no Credential Manager,
+    indexada pelo `SiteId` do perfil salvo.
+  - `DirModel<E>` compartilhado pelos dois painéis; a seleção guarda **índices de origem** e a
+    visão guarda a ordem filtrada/ordenada, então seleção, âncora e cursor sobrevivem a sort e
+    filtro. Shift+clique opera pela ordem da visão.
+  - Salvar um perfil com mesmo host/porta/protocolo/usuário reaproveita o `SiteId` existente.
+- **Consequências:** migração automática de bancos v1; recentes são metadados e a religação sem
+  credencial salva pede a senha; o modelo de diretório vira unidade testável (`dirview`).
+- **Alternativas:** guardar senha junto do recente (rejeitado por segurança); derivar recentes de
+  `sites.updated_at` (não cobre conexões não salvas); seleção por posição da tabela (perde no sort).
+
+### ADR-015 — Ícones Phosphor com subset em compilação
+- **Status:** aceito (2026-12-03)
+- **Contexto:** glifos de texto ("↑", "⟳", "…") ficavam desalinhados no centro dos botões e sem
+  consistência visual; a arquitetura já previa Phosphor (MIT).
+- **Decisão:** `egui-phosphor` 0.15 com `default-features = false` e
+  `features = ["regular", "subset"]`. O macro `subset!` recorta em tempo de compilação apenas os
+  glifos usados (`crates/ui/src/icons.rs`), em vez de embutir os ~490 KB da fonte inteira.
+- **Consequências:** ícones vetoriais nítidos e alinhados; a fonte crua é registrada **sem**
+  `FontTweak`, porque o `y_offset_factor: 0.1` do helper desloca os glifos ~1,5 px para baixo.
+  A lista de ícones fica centralizada em um arquivo; trocar de biblioteca é mudar só esse arquivo.
+- **Alternativas:** PNGs por ícone (sem escala, mais peso), Lucide sem crate mantida (sem subset
+  pronto), continuar com glifos de texto (desalinhados).
 
 ## 18. Apêndice — `Cargo.toml` de referência
 
@@ -792,6 +860,7 @@ egui = "0.38"
 egui_extras = "0.38"
 rfd = "0.18"
 natord = "1.0"
+egui-phosphor = { version = "0.15", default-features = false, features = ["regular", "subset"] }
 parking_lot = "0.12"
 
 [profile.release]
