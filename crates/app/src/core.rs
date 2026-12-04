@@ -223,6 +223,7 @@ impl Core {
             Command::Disconnect => self.disconnect().await,
             Command::ListDir(path) | Command::ChangeDir(path) => self.list_dir(path).await,
             Command::CreateDir(path) => self.create_dir(path).await,
+            Command::CreateFile(path) => self.create_file(path).await,
             Command::Rename { from, to } => self.rename_remote(from, to).await,
             Command::MoveRemote { items, target_dir } => {
                 self.move_remote(items, target_dir).await;
@@ -376,6 +377,29 @@ impl Core {
             Err(error) => {
                 self.emit(Event::Error(format!(
                     "falha ao criar pasta {path}: {error}"
+                )));
+            }
+        }
+    }
+
+    async fn create_file(&mut self, path: RemotePath) {
+        let Some(browser) = self.browser.as_mut() else {
+            self.emit(Event::Error("não conectado".to_owned()));
+            return;
+        };
+        let result = browser.session.create_empty_file(&path).await;
+        let cwd = browser.cwd.clone();
+        match result {
+            Ok(()) => {
+                self.emit(Event::Log {
+                    level: LogLevel::Info,
+                    message: format!("arquivo criado: {path}"),
+                });
+                self.list_dir(cwd).await;
+            }
+            Err(error) => {
+                self.emit(Event::Error(format!(
+                    "falha ao criar arquivo {path}: {error}"
                 )));
             }
         }

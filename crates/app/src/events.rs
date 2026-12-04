@@ -16,6 +16,7 @@ pub enum Command {
     ListDir(RemotePath),
     ChangeDir(RemotePath),
     CreateDir(RemotePath),
+    CreateFile(RemotePath),
     Rename {
         from: RemotePath,
         to: RemotePath,

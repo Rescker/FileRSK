@@ -364,6 +364,15 @@ impl FtpSession {
         }
     }
 
+    /// Cria um arquivo vazio remoto.
+    pub async fn create_empty_file(&mut self, path: &RemotePath) -> Result<()> {
+        let path_text = path.as_str().to_owned();
+        match &mut self.inner {
+            Inner::Plain(stream) => op_create_empty_file(stream, &path_text).await,
+            Inner::Tls(stream) => op_create_empty_file(stream, &path_text).await,
+        }
+    }
+
     /// Altera permissões Unix no servidor (`SITE CHMOD`).
     pub async fn chmod(&mut self, path: &RemotePath, mode: u32) -> Result<()> {
         if mode > 0o7777 {
@@ -563,6 +572,22 @@ where
 {
     let future = stream.site(command);
     tokio::time::timeout(COMMAND_TIMEOUT, future)
+        .await
+        .map_err(|_| timeout_error())??;
+    Ok(())
+}
+
+async fn op_create_empty_file<T>(stream: &mut ImplAsyncFtpStream<T>, remote: &str) -> Result<()>
+where
+    T: TokioTlsStream + Send,
+{
+    op_binary(stream).await?;
+    let future = stream.put_with_stream(remote);
+    let transfer = tokio::time::timeout(COMMAND_TIMEOUT, future)
+        .await
+        .map_err(|_| timeout_error())??;
+    let finish = transfer.finish();
+    tokio::time::timeout(COMMAND_TIMEOUT, finish)
         .await
         .map_err(|_| timeout_error())??;
     Ok(())
