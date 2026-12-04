@@ -122,9 +122,11 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - name: Gerar checksums SHA-256
+      - name: Organizar artefatos e gerar checksums SHA-256
         working-directory: dist
-        run: sha256sum FileRSK-Setup-*.exe filersk.exe filersk-linux-x86_64.tar.gz > SHA256SUMS.txt
+        run: |
+          find . -mindepth 2 -type f -exec mv -t . {} +
+          sha256sum FileRSK-Setup-*.exe filersk.exe filersk-linux-x86_64.tar.gz > SHA256SUMS.txt
 
       - name: Publicar GitHub Release
         uses: softprops/action-gh-release@v2
