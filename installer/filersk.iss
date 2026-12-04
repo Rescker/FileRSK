@@ -1,7 +1,7 @@
 ; Script de instalação do FileRSK (per-user, sem exigir administrador)
 
 #ifndef MyAppVersion
-  #define MyAppVersion "1.0.10"
+  #define MyAppVersion "1.1.0"
 #endif
 
 [Setup]
