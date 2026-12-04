@@ -52,3 +52,21 @@ jobs:
           $size = (Get-Item $exe).Length
           "filersk.exe: {0:N1} MiB" -f ($size / 1MB)
           if ($size -gt 20MB) { throw "Binário acima do limite de 20 MiB" }
+
+      - name: Compilar instalador (Inno Setup)
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          & $iscc "installer\filersk.iss"
+
+      - name: Publicar artefatos de build
+        uses: actions/upload-artifact@v4
+        with:
+          name: filersk-windows-x64
+          path: |
+            target/release/filersk.exe
+            installer/output/FileRSK-Setup-*.exe
+          retention-days: 14
