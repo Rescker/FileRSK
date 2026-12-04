@@ -356,7 +356,7 @@ impl FileRskApp {
             local_card_rect: None,
             remote_card_rect: None,
             active: PaneKind::Local,
-            status: "Pronto".to_owned(),
+            status: String::new(),
             error: None,
             queue_running: true,
             max_concurrent: 4,
@@ -982,7 +982,10 @@ impl FileRskApp {
         egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
             ui.set_min_width(300.0);
             if self.recents.is_empty() {
-                ui.label(RichText::new("Nenhuma conexão recente").color(self.theme.fg_muted()));
+                ui.label(
+                    RichText::new(tr(lang, "Nenhuma conexão recente", "No recent connections"))
+                        .color(self.theme.fg_muted()),
+                );
             }
             for recent in &self.recents {
                 let text = format!("{}  ·  {}", recent.site_name, recent.display_target());
@@ -993,7 +996,10 @@ impl FileRskApp {
             }
             if !self.recents.is_empty() {
                 ui.separator();
-                if ui.button("Limpar histórico").clicked() {
+                if ui
+                    .button(tr(lang, "Limpar histórico", "Clear history"))
+                    .clicked()
+                {
                     clear = true;
                     ui.close();
                 }
@@ -1130,7 +1136,7 @@ impl FileRskApp {
             }
             egui::ComboBox::from_id_salt("protocol")
                 .width(136.0)
-                .selected_text(protocol_label(self.form.protocol))
+                .selected_text(protocol_label(lang, self.form.protocol))
                 .show_ui(ui, |ui| {
                     ui.selectable_value(
                         &mut self.form.protocol,
@@ -1178,7 +1184,7 @@ impl FileRskApp {
             if info.tls {
                 widgets::badge(ui, theme.success(), "TLS");
             }
-            widgets::badge(ui, theme.accent(), protocol_label(self.form.protocol));
+            widgets::badge(ui, theme.accent(), protocol_label(lang, self.form.protocol));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if widgets::ghost_button(ui, tr(lang, "Desconectar", "Disconnect")).clicked() {
                     self.handle.send(Command::Disconnect);
@@ -1267,12 +1273,14 @@ impl FileRskApp {
                                 .size(11.0)
                                 .color(theme.fg_dim()),
                         );
-                        ui.add_space(4.0);
-                        ui.label(
-                            RichText::new(&self.status)
-                                .size(11.0)
-                                .color(theme.fg_muted()),
-                        );
+                        if !self.status.is_empty() {
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new(&self.status)
+                                    .size(11.0)
+                                    .color(theme.fg_muted()),
+                            );
+                        }
                     });
                 });
             });
@@ -1547,7 +1555,8 @@ impl FileRskApp {
         let mut clear = false;
         egui::Window::new("Log")
             .open(&mut open)
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(ui.ctx().content_rect().center())
             .default_size([760.0, 380.0])
             .show(ui.ctx(), |ui| {
                 ui.horizontal(|ui| {
@@ -1643,7 +1652,8 @@ impl FileRskApp {
 
         egui::Window::new(tr(lang, "Sites salvos", "Saved sites"))
             .open(&mut open)
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(ui.ctx().content_rect().center())
             .default_size([520.0, 440.0])
             .show(ui.ctx(), |ui| {
                 if self.sites.is_empty() {
@@ -1687,7 +1697,7 @@ impl FileRskApp {
                                                     "{}:{} · {}",
                                                     site.host,
                                                     site.port,
-                                                    protocol_label(site.protocol)
+                                                    protocol_label(lang, site.protocol)
                                                 ))
                                                 .size(11.0)
                                                 .color(theme.fg_muted()),
@@ -1750,48 +1760,50 @@ impl FileRskApp {
 
         egui::Window::new(tr(lang, "Configurações", "Settings"))
             .open(&mut open)
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(ui.ctx().content_rect().center())
             .collapsible(false)
             .resizable(false)
             .default_width(340.0)
             .show(ui.ctx(), |ui| {
+                ui.set_min_width(300.0);
                 ui.label(
                     RichText::new(tr(lang, "Tema", "Theme"))
                         .size(12.0)
                         .strong()
                         .color(theme.fg_primary()),
                 );
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.selectable_value(
-                        &mut self.target_dark,
-                        true,
-                        widgets::icon_text(crate::icons::MOON, tr(lang, "Escuro", "Dark")),
-                    );
-                    ui.selectable_value(
-                        &mut self.target_dark,
-                        false,
-                        widgets::icon_text(crate::icons::SUN, tr(lang, "Claro", "Light")),
-                    );
-                });
-                ui.add_space(10.0);
+                ui.add_space(6.0);
+                theme_pill_switcher(ui, theme, lang, &mut self.target_dark);
+
+                ui.add_space(14.0);
                 ui.label(
                     RichText::new(tr(lang, "Idioma", "Language"))
                         .size(12.0)
                         .strong()
                         .color(theme.fg_primary()),
                 );
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.lang, Lang::PtBr, "Português (BR)");
-                    ui.selectable_value(&mut self.lang, Lang::En, "English");
-                });
+                ui.add_space(6.0);
+                let lang_label = match self.lang {
+                    Lang::PtBr => "Português (BR)",
+                    Lang::En => "English",
+                };
+                egui::ComboBox::from_id_salt("settings_lang")
+                    .width(200.0)
+                    .selected_text(lang_label)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.lang, Lang::PtBr, "Português (BR)");
+                        ui.selectable_value(&mut self.lang, Lang::En, "English");
+                    });
+
                 if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                     close = true;
                 }
-                ui.add_space(12.0);
-                ui.horizontal(|ui| {
-                    if widgets::ghost_button(ui, tr(lang, "Fechar", "Close")).clicked() {
+                ui.add_space(16.0);
+                ui.separator();
+                ui.add_space(8.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if widgets::outline_button(ui, theme, tr(lang, "Fechar", "Close")).clicked() {
                         close = true;
                     }
                 });
@@ -1816,7 +1828,8 @@ impl FileRskApp {
         let mut save = false;
         egui::Window::new(tr(lang, "Salvar conexão", "Save connection"))
             .open(&mut open)
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(ui.ctx().content_rect().center())
             .collapsible(false)
             .resizable(false)
             .default_width(360.0)
@@ -1845,7 +1858,8 @@ impl FileRskApp {
                     if widgets::primary_button(ui, theme, tr(lang, "Salvar", "Save")).clicked() {
                         save = true;
                     }
-                    if widgets::ghost_button(ui, tr(lang, "Cancelar", "Cancel")).clicked() {
+                    if widgets::outline_button(ui, theme, tr(lang, "Cancelar", "Cancel")).clicked()
+                    {
                         self.show_save_site = false;
                     }
                 });
@@ -2054,7 +2068,8 @@ impl FileRskApp {
 
         egui::Window::new(tr(lang, "Confirmar exclusão", "Confirm deletion"))
             .open(&mut open)
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(ui.ctx().content_rect().center())
             .collapsible(false)
             .resizable(false)
             .default_width(360.0)
@@ -2083,7 +2098,8 @@ impl FileRskApp {
                     if widgets::primary_button(ui, theme, tr(lang, "Excluir", "Delete")).clicked() {
                         confirm = true;
                     }
-                    if widgets::ghost_button(ui, tr(lang, "Cancelar", "Cancel")).clicked() {
+                    if widgets::outline_button(ui, theme, tr(lang, "Cancelar", "Cancel")).clicked()
+                    {
                         cancel = true;
                     }
                 });
@@ -2136,7 +2152,7 @@ impl FileRskApp {
                 let readonly =
                     std::fs::metadata(&entry.path).is_ok_and(|m| m.permissions().readonly());
                 let size = if entry.is_dir {
-                    "Pasta".to_owned()
+                    tr(self.lang, "Pasta", "Folder").to_owned()
                 } else {
                     format!(
                         "{} ({} bytes)",
@@ -2148,9 +2164,9 @@ impl FileRskApp {
                     name: entry.name.to_string(),
                     location: entry.path.to_string_lossy().into_owned(),
                     kind: if entry.is_dir {
-                        "Pasta local".to_owned()
+                        tr(self.lang, "Pasta local", "Local folder").to_owned()
                     } else {
-                        "Arquivo local".to_owned()
+                        tr(self.lang, "Arquivo local", "Local file").to_owned()
                     },
                     size,
                     modified: entry.date_text.to_string(),
@@ -2172,7 +2188,7 @@ impl FileRskApp {
                     .permissions
                     .unwrap_or(if entry.is_dir() { 0o755 } else { 0o644 });
                 let size = if entry.is_dir() {
-                    "Pasta".to_owned()
+                    tr(self.lang, "Pasta", "Folder").to_owned()
                 } else {
                     format!(
                         "{} ({} bytes)",
@@ -2213,7 +2229,8 @@ impl FileRskApp {
 
         egui::Window::new(tr(lang, "Propriedades", "Properties"))
             .open(&mut open)
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(ui.ctx().content_rect().center())
             .collapsible(false)
             .resizable(false)
             .default_width(380.0)
@@ -2391,7 +2408,7 @@ impl FileRskApp {
                     {
                         apply = true;
                     }
-                    if widgets::ghost_button(ui, tr(lang, "Fechar", "Close")).clicked() {
+                    if widgets::outline_button(ui, theme, tr(lang, "Fechar", "Close")).clicked() {
                         close = true;
                     }
                 });
@@ -2600,14 +2617,15 @@ impl FileRskApp {
         let lang = self.lang;
         let mut open = true;
         egui::Window::new(tr(lang, "Erro", "Error"))
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(ui.ctx().content_rect().center())
             .collapsible(false)
             .resizable(false)
             .open(&mut open)
             .show(ui.ctx(), |ui| {
                 ui.label(RichText::new(error).color(theme.error()));
                 ui.add_space(6.0);
-                if widgets::ghost_button(ui, tr(lang, "Fechar", "Close")).clicked() {
+                if widgets::outline_button(ui, theme, tr(lang, "Fechar", "Close")).clicked() {
                     self.error = None;
                 }
             });
@@ -3071,7 +3089,7 @@ impl FileRskApp {
                 if self.remote.loading {
                     ui.spinner();
                 }
-                draw_remote_breadcrumbs(ui, theme, &self.remote.path, &self.handle);
+                draw_remote_breadcrumbs(ui, theme, lang, &self.remote.path, &self.handle);
             });
             ui.add_space(4.0);
             ui.horizontal(|ui| {
@@ -4089,7 +4107,13 @@ fn apply_theme(ctx: &egui::Context, theme: Theme) {
     });
 }
 
-fn draw_remote_breadcrumbs(ui: &mut egui::Ui, theme: Theme, path: &RemotePath, handle: &AppHandle) {
+fn draw_remote_breadcrumbs(
+    ui: &mut egui::Ui,
+    theme: Theme,
+    lang: Lang,
+    path: &RemotePath,
+    handle: &AppHandle,
+) {
     let root = ui
         .add(
             egui::Button::new(
@@ -4103,7 +4127,7 @@ fn draw_remote_breadcrumbs(ui: &mut egui::Ui, theme: Theme, path: &RemotePath, h
             .min_size(egui::vec2(26.0, 26.0)),
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text("Raiz do servidor");
+        .on_hover_text(tr(lang, "Raiz do servidor", "Server root"));
     if root.clicked() {
         handle.send(Command::ListDir(RemotePath::root()));
     }
@@ -4126,11 +4150,57 @@ fn draw_remote_breadcrumbs(ui: &mut egui::Ui, theme: Theme, path: &RemotePath, h
     }
 }
 
-fn protocol_label(protocol: filersk_domain::Protocol) -> &'static str {
+fn theme_pill_switcher(ui: &mut egui::Ui, theme: Theme, lang: Lang, target_dark: &mut bool) {
+    egui::Frame::NONE
+        .fill(theme.bg_input())
+        .stroke(Stroke::new(1.0, theme.border()))
+        .corner_radius(CornerRadius::same(18))
+        .inner_margin(Margin::same(3))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                for (is_dark, icon, label) in [
+                    (true, crate::icons::MOON, tr(lang, "Escuro", "Dark")),
+                    (false, crate::icons::SUN, tr(lang, "Claro", "Light")),
+                ] {
+                    let active = *target_dark == is_dark;
+                    let text_color = if active {
+                        theme.on_accent()
+                    } else {
+                        theme.fg_muted()
+                    };
+                    let fill = if active {
+                        theme.accent()
+                    } else {
+                        egui::Color32::TRANSPARENT
+                    };
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new(widgets::icon_text(icon, label))
+                                    .size(12.0)
+                                    .color(text_color),
+                            )
+                            .fill(fill)
+                            .stroke(Stroke::NONE)
+                            .corner_radius(CornerRadius::same(14))
+                            .min_size(egui::vec2(92.0, 26.0)),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        *target_dark = is_dark;
+                    }
+                }
+            });
+        });
+}
+
+fn protocol_label(lang: Lang, protocol: filersk_domain::Protocol) -> &'static str {
     match protocol {
         filersk_domain::Protocol::Ftp => "FTP",
-        filersk_domain::Protocol::FtpsExplicit => "FTPS explícito",
-        filersk_domain::Protocol::FtpsImplicit => "FTPS implícito",
+        filersk_domain::Protocol::FtpsExplicit => tr(lang, "FTPS explícito", "FTPS explicit"),
+        filersk_domain::Protocol::FtpsImplicit => tr(lang, "FTPS implícito", "FTPS implicit"),
     }
 }
 

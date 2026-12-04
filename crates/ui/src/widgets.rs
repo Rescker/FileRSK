@@ -29,6 +29,18 @@ pub fn ghost_button(ui: &mut egui::Ui, label: &str) -> Response {
     .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// Botão secundário com contorno visível (ideal para fechar/cancelar em modais).
+pub fn outline_button(ui: &mut egui::Ui, theme: Theme, label: &str) -> Response {
+    ui.add(
+        egui::Button::new(RichText::new(label).color(theme.fg_primary()))
+            .fill(theme.bg_input())
+            .stroke(Stroke::new(1.0, theme.border_strong()))
+            .corner_radius(CornerRadius::same(Theme::RADIUS_CONTROL))
+            .min_size(vec2(76.0, 28.0)),
+    )
+    .on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 /// Botão de ícone compacto com tooltip.
 ///
 /// Contorno cinza permanente é o que sinaliza "isto é clicável"; nada de halo colorido.
