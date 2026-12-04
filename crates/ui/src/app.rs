@@ -553,10 +553,19 @@ impl FileRskApp {
             .sites
             .iter()
             .find(|site| site.id == recent.site_id)
+            .or_else(|| {
+                self.sites.iter().find(|site| {
+                    site.host == recent.host
+                        && site.port == recent.port
+                        && site.protocol == recent.protocol
+                        && site.username == recent.username
+                })
+            })
             .cloned();
         let password = saved
             .as_ref()
             .and_then(|site| filersk_app::core_password(site.id))
+            .or_else(|| filersk_app::core_password(recent.site_id))
             .unwrap_or_default();
 
         self.form.host.clone_from(&recent.host);
@@ -567,6 +576,7 @@ impl FileRskApp {
             .unwrap_or_else(|| "anonymous".to_owned());
         self.form.protocol = recent.protocol;
         self.form.site_name.clone_from(&recent.site_name);
+        self.form.password.clone_from(&password);
 
         let anonymous = recent
             .username
