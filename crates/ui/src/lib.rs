@@ -14,7 +14,10 @@
 
 mod app;
 pub mod assets;
+mod dirview;
+mod icons;
 mod theme;
+mod widgets;
 
 pub use app::FileRskApp;
 pub use theme::Theme;

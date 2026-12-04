@@ -1,37 +1,118 @@
 //! Janela principal do FileRSK.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use eframe::egui;
-use egui_extras::{Column, TableBuilder};
+use eframe::egui::{self, Align, CornerRadius, Layout, Margin, RichText, Sense, Stroke};
 use filersk_app::{AppHandle, Command, Event, LogLevel, QueueRow};
-use filersk_domain::{Entry, Protocol, RemotePath, Site, TransferState};
+use filersk_domain::{Entry, ItemId, RecentConnection, RemotePath, Site, SiteId, TransferState};
 
 use crate::assets;
+use crate::dirview::{self, DirModel, DirRow, TableCommand, TableEvent};
 use crate::theme::Theme;
+use crate::widgets;
 
 const LOG_CAPACITY: usize = 2_000;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PaneKind {
+    Local,
+    Remote,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LogFilter {
+    All,
+    Info,
+    Warn,
+    Error,
+}
+
+impl LogFilter {
+    fn matches(self, level: LogLevel) -> bool {
+        match self {
+            Self::All => true,
+            Self::Info => level == LogLevel::Info,
+            Self::Warn => level == LogLevel::Warn,
+            Self::Error => level == LogLevel::Error,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "Tudo",
+            Self::Info => "Info",
+            Self::Warn => "Avisos",
+            Self::Error => "Erros",
+        }
+    }
+}
 
 struct LocalEntry {
     name: Arc<str>,
     path: PathBuf,
     is_dir: bool,
+    size: u64,
+    modified: Option<i64>,
     size_text: Arc<str>,
     date_text: Arc<str>,
 }
 
+impl DirRow for LocalEntry {
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn is_dir(&self) -> bool {
+        self.is_dir
+    }
+    fn size(&self) -> u64 {
+        self.size
+    }
+    fn modified(&self) -> Option<i64> {
+        self.modified
+    }
+    fn size_text(&self) -> &str {
+        &self.size_text
+    }
+    fn date_text(&self) -> &str {
+        &self.date_text
+    }
+}
+
+impl DirRow for Entry {
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn is_dir(&self) -> bool {
+        Entry::is_dir(self)
+    }
+    fn size(&self) -> u64 {
+        self.size
+    }
+    fn modified(&self) -> Option<i64> {
+        self.modified
+    }
+    fn size_text(&self) -> &str {
+        &self.size_text
+    }
+    fn date_text(&self) -> &str {
+        &self.date_text
+    }
+}
+
 struct LocalPane {
     path: PathBuf,
-    entries: Vec<LocalEntry>,
-    selection: BTreeSet<usize>,
+    path_edit: String,
+    model: DirModel<LocalEntry>,
+    filter: String,
 }
 
 struct RemotePane {
     path: RemotePath,
-    entries: Vec<Entry>,
-    selection: BTreeSet<usize>,
+    model: DirModel<Entry>,
+    filter: String,
+    loading: bool,
 }
 
 struct ConnectForm {
@@ -39,7 +120,8 @@ struct ConnectForm {
     port: String,
     username: String,
     password: String,
-    protocol: Protocol,
+    show_password: bool,
+    protocol: filersk_domain::Protocol,
     site_name: String,
 }
 
@@ -50,12 +132,14 @@ impl Default for ConnectForm {
             port: "21".to_owned(),
             username: "anonymous".to_owned(),
             password: String::new(),
-            protocol: Protocol::Ftp,
+            show_password: false,
+            protocol: filersk_domain::Protocol::Ftp,
             site_name: String::new(),
         }
     }
 }
 
+#[derive(Clone)]
 struct ConnectedInfo {
     site_name: String,
     host: String,
@@ -69,6 +153,10 @@ struct LogLine {
 }
 
 /// Estado da aplicação de UI.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "flags independentes de painéis e do ciclo da fila"
+)]
 pub struct FileRskApp {
     handle: AppHandle,
     events: std::sync::mpsc::Receiver<Event>,
@@ -79,16 +167,21 @@ pub struct FileRskApp {
     remote: RemotePane,
     queue: Vec<QueueRow>,
     sites: Vec<Site>,
+    recents: Vec<RecentConnection>,
     connected: Option<ConnectedInfo>,
     logs: VecDeque<LogLine>,
+    log_filter: LogFilter,
     form: ConnectForm,
     show_log: bool,
     show_sites: bool,
+    show_queue: bool,
+    show_save_site: bool,
+    save_site_name: String,
+    active: PaneKind,
     status: String,
     error: Option<String>,
     queue_running: bool,
     max_concurrent: usize,
-    last_local_dir: Option<PathBuf>,
 }
 
 impl FileRskApp {
@@ -102,10 +195,12 @@ impl FileRskApp {
         let (handle, events) = AppHandle::spawn(filersk_app::Config::default(), repaint);
 
         let theme = Theme::dark();
+        crate::icons::install(&ctx);
         apply_theme(&ctx, theme);
         let logos = assets::load_logos(&ctx);
 
         let local_path = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let path_edit = local_path.to_string_lossy().into_owned();
         let mut app = Self {
             handle,
             events,
@@ -114,36 +209,51 @@ impl FileRskApp {
             logo_light: logos.1,
             local: LocalPane {
                 path: local_path,
-                entries: Vec::new(),
-                selection: BTreeSet::new(),
+                path_edit,
+                model: DirModel::default(),
+                filter: String::new(),
             },
             remote: RemotePane {
                 path: RemotePath::root(),
-                entries: Vec::new(),
-                selection: BTreeSet::new(),
+                model: DirModel::default(),
+                filter: String::new(),
+                loading: false,
             },
             queue: Vec::new(),
             sites: Vec::new(),
+            recents: Vec::new(),
             connected: None,
             logs: VecDeque::with_capacity(LOG_CAPACITY),
+            log_filter: LogFilter::All,
             form: ConnectForm::default(),
             show_log: false,
             show_sites: false,
-            status: "Desconectado".to_owned(),
+            show_queue: true,
+            show_save_site: false,
+            save_site_name: String::new(),
+            active: PaneKind::Local,
+            status: "Pronto".to_owned(),
             error: None,
             queue_running: true,
             max_concurrent: 4,
-            last_local_dir: None,
         };
         app.reload_local();
         app.handle.send(Command::LoadSites);
+        app.handle.send(Command::LoadRecents);
         app
     }
 
     fn reload_local(&mut self) {
-        self.local.entries = read_local(&self.local.path);
-        self.local.selection.clear();
-        self.last_local_dir = Some(self.local.path.clone());
+        self.local.model.set_entries(read_local(&self.local.path));
+    }
+
+    fn navigate_local(&mut self, path: PathBuf) {
+        if self.local.path != path {
+            self.local.model.clear_selection();
+            self.local.path = path;
+        }
+        self.local.path_edit = self.local.path.to_string_lossy().into_owned();
+        self.reload_local();
     }
 
     fn drain_events(&mut self) {
@@ -163,20 +273,27 @@ impl FileRskApp {
                         tls,
                     });
                     self.remote.path = cwd;
+                    self.remote.loading = true;
                     self.status = format!("Conectado a {host}:{port}");
                     self.form.password.clear();
+                    self.active = PaneKind::Remote;
                 }
                 Event::Disconnected => {
                     self.connected = None;
-                    self.remote.entries.clear();
-                    self.remote.selection.clear();
+                    self.remote.model.set_entries(Vec::new());
+                    self.remote.model.clear_selection();
+                    self.remote.path = RemotePath::root();
+                    self.remote.loading = false;
                     self.status.clear();
                     self.status.push_str("Desconectado");
                 }
                 Event::Listing { path, entries } => {
+                    if self.remote.path != path {
+                        self.remote.model.clear_selection();
+                    }
                     self.remote.path = path;
-                    self.remote.entries = entries;
-                    self.remote.selection.clear();
+                    self.remote.model.set_entries(entries);
+                    self.remote.loading = false;
                 }
                 Event::Queue(rows) => self.queue = rows,
                 Event::Progress {
@@ -191,32 +308,32 @@ impl FileRskApp {
                         row.bytes_per_second = bytes_per_second;
                     }
                 }
-                Event::Log { level, message } => {
-                    if self.logs.len() == LOG_CAPACITY {
-                        self.logs.pop_front();
-                    }
-                    self.logs.push_back(LogLine { level, message });
-                }
+                Event::Log { level, message } => self.push_log(level, message),
                 Event::Sites(sites) => self.sites = sites,
+                Event::Recents(recents) => self.recents = recents,
                 Event::Error(message) => {
-                    self.error = Some(message.clone());
-                    if self.logs.len() == LOG_CAPACITY {
-                        self.logs.pop_front();
+                    self.remote.loading = false;
+                    if self.connected.is_none() && self.status.starts_with("Conectando") {
+                        "Falha na conexão".clone_into(&mut self.status);
                     }
-                    self.logs.push_back(LogLine {
-                        level: LogLevel::Error,
-                        message,
-                    });
+                    self.error = Some(message.clone());
+                    self.push_log(LogLevel::Error, message);
                 }
             }
         }
     }
 
-    fn connect(&mut self) {
-        let host = self.form.host.trim().to_owned();
+    fn push_log(&mut self, level: LogLevel, message: String) {
+        if self.logs.len() == LOG_CAPACITY {
+            self.logs.pop_front();
+        }
+        self.logs.push_back(LogLine { level, message });
+    }
+
+    fn build_site(&self, name_override: Option<&str>) -> Result<Site, String> {
+        let host = self.form.host.trim();
         if host.is_empty() {
-            self.error = Some("informe o host".to_owned());
-            return;
+            return Err("informe o host".to_owned());
         }
         let port = self
             .form
@@ -225,44 +342,176 @@ impl FileRskApp {
             .parse::<u16>()
             .unwrap_or_else(|_| self.form.protocol.default_port());
 
-        let mut site = match Site::new(
-            if self.form.site_name.trim().is_empty() {
-                host.clone()
-            } else {
-                self.form.site_name.trim().to_owned()
-            },
-            self.form.protocol,
-            host.clone(),
-        ) {
+        let mut name = self.form.site_name.trim().to_owned();
+        if let Some(provided) = name_override {
+            let provided = provided.trim();
+            if !provided.is_empty() {
+                provided.clone_into(&mut name);
+            }
+        }
+        if name.is_empty() {
+            host.clone_into(&mut name);
+        }
+
+        let mut site =
+            Site::new(name, self.form.protocol, host).map_err(|error| error.to_string())?;
+        site.port = port;
+        let username = self.form.username.trim();
+        site.username = if username.is_empty() {
+            None
+        } else {
+            Some(username.to_owned())
+        };
+        site.initial_local_dir = Some(self.local.path.to_string_lossy().into_owned());
+        site.initial_remote_dir = Some(self.remote.path.as_str().to_owned());
+        Ok(site)
+    }
+
+    fn connect(&mut self) {
+        let site = match self.build_site(None) {
             Ok(site) => site,
-            Err(error) => {
-                self.error = Some(error.to_string());
+            Err(message) => {
+                self.error = Some(message);
                 return;
             }
         };
-        site.port = port;
-        site.username = Some(self.form.username.clone());
+        let password = self.form.password.clone();
+        self.send_connect(site, password);
+    }
 
-        self.status = format!("Conectando a {host}:{port}…");
+    fn send_connect(&mut self, site: Site, password: String) {
+        self.status = format!("Conectando a {}:{}…", site.host, site.port);
+        self.remote.loading = true;
         self.handle.send(Command::Connect {
             site,
-            password: self.form.password.clone(),
+            password,
             remote_dir: None,
         });
     }
 
-    fn transfer_selection(&mut self) {
-        if self.remote.selection.is_empty() {
+    fn fill_form_from_site(&mut self, site: &Site) {
+        self.form.host.clone_from(&site.host);
+        self.form.port = site.port.to_string();
+        self.form.username = site
+            .username
+            .clone()
+            .unwrap_or_else(|| "anonymous".to_owned());
+        self.form.protocol = site.protocol;
+        self.form.site_name.clone_from(&site.name);
+    }
+
+    fn connect_saved(&mut self, site: Site) {
+        let password = filersk_app::core_password(site.id).unwrap_or_default();
+        self.fill_form_from_site(&site);
+        self.form.password.clone_from(&password);
+        self.send_connect(site, password);
+    }
+
+    fn connect_recent(&mut self, recent: &RecentConnection) {
+        let saved = self
+            .sites
+            .iter()
+            .find(|site| site.id == recent.site_id)
+            .cloned();
+        let password = saved
+            .as_ref()
+            .and_then(|site| filersk_app::core_password(site.id))
+            .unwrap_or_default();
+
+        self.form.host.clone_from(&recent.host);
+        self.form.port = recent.port.to_string();
+        self.form.username = recent
+            .username
+            .clone()
+            .unwrap_or_else(|| "anonymous".to_owned());
+        self.form.protocol = recent.protocol;
+        self.form.site_name.clone_from(&recent.site_name);
+
+        let anonymous = recent
+            .username
+            .as_deref()
+            .is_none_or(|user| user == "anonymous");
+        if password.is_empty() && !anonymous {
+            // Sem credencial salva, religar exige senha: preenche tudo e aponta o campo.
+            self.status = format!(
+                "Informe a senha de {} e clique em Conectar",
+                recent.display_target()
+            );
+            self.show_sites = false;
             return;
         }
-        let Some(dir) = self.last_local_dir.clone() else {
-            return;
+
+        let site = if let Some(site) = saved {
+            site
+        } else {
+            let mut site = match Site::new(
+                recent.site_name.clone(),
+                recent.protocol,
+                recent.host.clone(),
+            ) {
+                Ok(site) => site,
+                Err(error) => {
+                    self.error = Some(error.to_string());
+                    return;
+                }
+            };
+            site.port = recent.port;
+            site.username.clone_from(&recent.username);
+            site
         };
+        self.send_connect(site, password);
+    }
+
+    fn open_save_dialog(&mut self) {
+        if self.form.host.trim().is_empty() {
+            self.error = Some("informe o host antes de salvar a conexão".to_owned());
+            return;
+        }
+        self.save_site_name = if self.form.site_name.trim().is_empty() {
+            self.form.host.trim().to_owned()
+        } else {
+            self.form.site_name.trim().to_owned()
+        };
+        self.show_sites = false;
+        self.show_save_site = true;
+    }
+
+    fn save_site(&mut self) {
+        let name = self.save_site_name.clone();
+        let mut site = match self.build_site(Some(&name)) {
+            Ok(site) => site,
+            Err(message) => {
+                self.error = Some(message);
+                return;
+            }
+        };
+        // Salvar de novo o mesmo perfil atualiza em vez de duplicar.
+        if let Some(existing) = self.sites.iter().find(|saved| {
+            saved.host.eq_ignore_ascii_case(&site.host)
+                && saved.port == site.port
+                && saved.protocol == site.protocol
+                && saved.username == site.username
+        }) {
+            site.id = existing.id;
+            site.created_at = existing.created_at;
+            site.credential_ref.clone_from(&existing.credential_ref);
+        }
+        let password = if self.form.password.is_empty() {
+            None
+        } else {
+            Some(self.form.password.clone())
+        };
+        self.handle.send(Command::SaveSite { site, password });
+        self.form.site_name.clone_from(&self.save_site_name);
+        "Conexão salva".clone_into(&mut self.status);
+        self.show_save_site = false;
+    }
+
+    fn transfer_selection(&mut self) {
         let remote: Vec<RemotePath> = self
             .remote
-            .selection
-            .iter()
-            .filter_map(|&index| self.remote.entries.get(index))
+            .model
+            .iter_selected()
             .filter(|entry| !entry.is_dir())
             .map(|entry| entry.path.clone())
             .collect();
@@ -271,67 +520,266 @@ impl FileRskApp {
         }
         self.handle.send(Command::Download {
             remote,
-            local_dir: dir,
+            local_dir: self.local.path.clone(),
         });
     }
 
     fn upload_selection(&mut self) {
-        if self.local.selection.is_empty() {
-            return;
-        }
-        let remote_dir = self.remote.path.clone();
         let local: Vec<PathBuf> = self
             .local
-            .selection
-            .iter()
-            .filter_map(|&index| self.local.entries.get(index))
+            .model
+            .iter_selected()
             .filter(|entry| !entry.is_dir)
             .map(|entry| entry.path.clone())
             .collect();
         if local.is_empty() {
             return;
         }
-        self.handle.send(Command::Upload { local, remote_dir });
-    }
-
-    fn open_remote_selected(&mut self) {
-        let Some(&index) = self.remote.selection.iter().next() else {
-            return;
-        };
-        let Some(entry) = self.remote.entries.get(index) else {
-            return;
-        };
-        if entry.is_dir() {
-            let path = entry.path.clone();
-            self.handle.send(Command::ListDir(path));
-        } else {
-            self.transfer_selection();
-        }
+        self.handle.send(Command::Upload {
+            local,
+            remote_dir: self.remote.path.clone(),
+        });
     }
 
     fn open_local_selected(&mut self) {
-        let Some(&index) = self.local.selection.iter().next() else {
-            return;
-        };
-        let Some(entry) = self.local.entries.get(index) else {
-            return;
-        };
-        if entry.is_dir {
-            self.local.path = entry.path.clone();
-            self.reload_local();
+        let target = self
+            .local
+            .model
+            .iter_selected()
+            .next()
+            .map(|entry| (entry.is_dir, entry.path.clone()));
+        match target {
+            Some((true, path)) => self.navigate_local(path),
+            Some((false, _)) => self.upload_selection(),
+            None => {}
         }
     }
 
-    fn go_up_local(&mut self) {
-        if let Some(parent) = self.local.path.parent() {
-            self.local.path = parent.to_path_buf();
-            self.reload_local();
+    fn open_remote_selected(&mut self) {
+        let target = self
+            .remote
+            .model
+            .iter_selected()
+            .next()
+            .map(|entry| (entry.is_dir(), entry.path.clone()));
+        match target {
+            Some((true, path)) => {
+                self.remote.loading = true;
+                self.handle.send(Command::ListDir(path));
+            }
+            Some((false, _)) => self.transfer_selection(),
+            None => {}
         }
     }
 
-    fn go_up_remote(&mut self) {
-        let parent = self.remote.path.parent();
-        self.handle.send(Command::ListDir(parent));
+    fn handle_local_event(&mut self, ctx: &egui::Context, event: TableEvent) {
+        self.active = PaneKind::Local;
+        match event {
+            TableEvent::Click {
+                view,
+                extend,
+                toggle,
+            } => self.local.model.click(view, extend, toggle),
+            TableEvent::Open { view } => {
+                self.local.model.select_only(view);
+                self.open_local_selected();
+            }
+            TableEvent::Sort(key) => self.local.model.toggle_sort(key),
+            TableEvent::Command { view, command } => {
+                if !self.local.model.is_selected(view) {
+                    self.local.model.select_only(view);
+                }
+                match command {
+                    TableCommand::Open => self.open_local_selected(),
+                    TableCommand::Transfer => self.upload_selection(),
+                    TableCommand::CopyName => {
+                        if let Some((_, entry)) = self.local.model.row(view) {
+                            ctx.copy_text(entry.name().to_owned());
+                        }
+                    }
+                    TableCommand::SelectAll => self.local.model.select_all(),
+                    TableCommand::Refresh => self.reload_local(),
+                }
+            }
+        }
+    }
+
+    fn handle_remote_event(&mut self, ctx: &egui::Context, event: TableEvent) {
+        self.active = PaneKind::Remote;
+        match event {
+            TableEvent::Click {
+                view,
+                extend,
+                toggle,
+            } => self.remote.model.click(view, extend, toggle),
+            TableEvent::Open { view } => {
+                self.remote.model.select_only(view);
+                self.open_remote_selected();
+            }
+            TableEvent::Sort(key) => self.remote.model.toggle_sort(key),
+            TableEvent::Command { view, command } => {
+                if !self.remote.model.is_selected(view) {
+                    self.remote.model.select_only(view);
+                }
+                match command {
+                    TableCommand::Open => self.open_remote_selected(),
+                    TableCommand::Transfer => self.transfer_selection(),
+                    TableCommand::CopyName => {
+                        if let Some((_, entry)) = self.remote.model.row(view) {
+                            ctx.copy_text(entry.path.as_str().to_owned());
+                        }
+                    }
+                    TableCommand::SelectAll => self.remote.model.select_all(),
+                    TableCommand::Refresh => {
+                        let path = self.remote.path.clone();
+                        self.remote.loading = true;
+                        self.handle.send(Command::ListDir(path));
+                    }
+                }
+            }
+        }
+    }
+
+    fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        if ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        let keys = ctx.input(|input| Shortcuts {
+            tab: input.key_pressed(egui::Key::Tab),
+            refresh: input.key_pressed(egui::Key::F5),
+            enter: input.key_pressed(egui::Key::Enter),
+            escape: input.key_pressed(egui::Key::Escape),
+            select_all: input.modifiers.command && input.key_pressed(egui::Key::A),
+            toggle_queue: input.modifiers.command && input.key_pressed(egui::Key::P),
+            save_site: input.modifiers.command && input.key_pressed(egui::Key::S),
+            up: input.key_pressed(egui::Key::ArrowUp),
+            down: input.key_pressed(egui::Key::ArrowDown),
+            home: input.key_pressed(egui::Key::Home),
+            end: input.key_pressed(egui::Key::End),
+            page_up: input.key_pressed(egui::Key::PageUp),
+            page_down: input.key_pressed(egui::Key::PageDown),
+            shift: input.modifiers.shift,
+        });
+
+        if keys.select_all {
+            match self.active {
+                PaneKind::Local => self.local.model.select_all(),
+                PaneKind::Remote => self.remote.model.select_all(),
+            }
+        }
+        if keys.escape {
+            match self.active {
+                PaneKind::Local => self.local.model.clear_selection(),
+                PaneKind::Remote => self.remote.model.clear_selection(),
+            }
+        }
+        if keys.up {
+            match self.active {
+                PaneKind::Local => self.local.model.move_cursor(-1, keys.shift),
+                PaneKind::Remote => self.remote.model.move_cursor(-1, keys.shift),
+            }
+        }
+        if keys.down {
+            match self.active {
+                PaneKind::Local => self.local.model.move_cursor(1, keys.shift),
+                PaneKind::Remote => self.remote.model.move_cursor(1, keys.shift),
+            }
+        }
+        if keys.page_up {
+            match self.active {
+                PaneKind::Local => self.local.model.move_cursor(-10, keys.shift),
+                PaneKind::Remote => self.remote.model.move_cursor(-10, keys.shift),
+            }
+        }
+        if keys.page_down {
+            match self.active {
+                PaneKind::Local => self.local.model.move_cursor(10, keys.shift),
+                PaneKind::Remote => self.remote.model.move_cursor(10, keys.shift),
+            }
+        }
+        if keys.home {
+            match self.active {
+                PaneKind::Local => self.local.model.move_to_edge(false, keys.shift),
+                PaneKind::Remote => self.remote.model.move_to_edge(false, keys.shift),
+            }
+        }
+        if keys.end {
+            match self.active {
+                PaneKind::Local => self.local.model.move_to_edge(true, keys.shift),
+                PaneKind::Remote => self.remote.model.move_to_edge(true, keys.shift),
+            }
+        }
+        if keys.tab {
+            self.active = match self.active {
+                PaneKind::Local => PaneKind::Remote,
+                PaneKind::Remote => PaneKind::Local,
+            };
+        }
+        if keys.refresh {
+            match self.active {
+                PaneKind::Local => self.reload_local(),
+                PaneKind::Remote => {
+                    let path = self.remote.path.clone();
+                    self.remote.loading = true;
+                    self.handle.send(Command::ListDir(path));
+                }
+            }
+        }
+        if keys.enter {
+            match self.active {
+                PaneKind::Local => self.open_local_selected(),
+                PaneKind::Remote => self.open_remote_selected(),
+            }
+        }
+        if keys.toggle_queue {
+            self.queue_running = !self.queue_running;
+            self.handle
+                .send(Command::SetQueueRunning(self.queue_running));
+        }
+        if keys.save_site {
+            self.open_save_dialog();
+        }
+    }
+
+    fn recent_menu(&mut self, ui: &mut egui::Ui) {
+        let mut chosen: Option<RecentConnection> = None;
+        let mut clear = false;
+        let count = self.recents.len();
+        let title = if count == 0 {
+            widgets::icon_text(crate::icons::CLOCK_COUNTER_CLOCKWISE, "Recentes")
+        } else {
+            widgets::icon_text(
+                crate::icons::CLOCK_COUNTER_CLOCKWISE,
+                &format!("Recentes ({count})"),
+            )
+        };
+        let button = egui::Button::new(RichText::new(title).size(12.0)).frame(false);
+        egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
+            ui.set_min_width(300.0);
+            if self.recents.is_empty() {
+                ui.label(RichText::new("Nenhuma conexão recente").color(self.theme.fg_muted()));
+            }
+            for recent in &self.recents {
+                let text = format!("{}  ·  {}", recent.site_name, recent.display_target());
+                if ui.button(text).clicked() {
+                    chosen = Some(recent.clone());
+                    ui.close();
+                }
+            }
+            if !self.recents.is_empty() {
+                ui.separator();
+                if ui.button("Limpar histórico").clicked() {
+                    clear = true;
+                    ui.close();
+                }
+            }
+        });
+        if let Some(recent) = chosen {
+            self.connect_recent(&recent);
+        }
+        if clear {
+            self.handle.send(Command::ClearRecents);
+        }
     }
 
     fn draw_top(&mut self, ui: &mut egui::Ui) {
@@ -340,7 +788,7 @@ impl FileRskApp {
             .frame(
                 egui::Frame::NONE
                     .fill(theme.bg_panel())
-                    .inner_margin(egui::Margin::symmetric(12, 8)),
+                    .inner_margin(Margin::symmetric(Theme::MARGIN_I8, 8)),
             )
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
@@ -349,65 +797,26 @@ impl FileRskApp {
                     } else {
                         &self.logo_light
                     };
-                    ui.add(
-                        egui::Image::from_texture(logo).fit_to_exact_size(assets::logo_size()),
-                    );
-                    ui.add_space(10.0);
-                    ui.separator();
-                    ui.add_space(10.0);
+                    ui.add(egui::Image::from_texture(logo).fit_to_exact_size(assets::logo_size()));
+                    ui.add_space(12.0);
+                    let (label, color) = match &self.connected {
+                        Some(info) => (info.site_name.clone(), theme.success()),
+                        None => ("Desconectado".to_owned(), theme.fg_dim()),
+                    };
+                    let (rect, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), Sense::hover());
+                    ui.painter().circle_filled(rect.center(), 3.5, color);
+                    ui.label(RichText::new(label).size(12.0).color(theme.fg_muted()));
 
-                    ui.label("Host");
-                    ui.add_sized(
-                        [180.0, 24.0],
-                        egui::TextEdit::singleline(&mut self.form.host)
-                            .hint_text("ftp.exemplo.com"),
-                    );
-                    ui.label("Porta");
-                    ui.add_sized(
-                        [52.0, 24.0],
-                        egui::TextEdit::singleline(&mut self.form.port),
-                    );
-                    ui.label("Usuário");
-                    ui.add_sized(
-                        [120.0, 24.0],
-                        egui::TextEdit::singleline(&mut self.form.username),
-                    );
-                    ui.label("Senha");
-                    ui.add_sized(
-                        [120.0, 24.0],
-                        egui::TextEdit::singleline(&mut self.form.password).password(true),
-                    );
-
-                    egui::ComboBox::from_id_salt("protocol")
-                        .selected_text(match self.form.protocol {
-                            Protocol::Ftp => "FTP",
-                            Protocol::FtpsExplicit => "FTPS (explícito)",
-                            Protocol::FtpsImplicit => "FTPS (implícito)",
-                        })
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut self.form.protocol, Protocol::Ftp, "FTP");
-                            ui.selectable_value(
-                                &mut self.form.protocol,
-                                Protocol::FtpsExplicit,
-                                "FTPS (explícito)",
-                            );
-                            ui.selectable_value(
-                                &mut self.form.protocol,
-                                Protocol::FtpsImplicit,
-                                "FTPS (implícito)",
-                            );
-                        });
-
-                    if ui.button("Conectar").clicked() {
-                        self.connect();
-                    }
-                    if ui.button("Sites").clicked() {
-                        self.show_sites = true;
-                    }
-
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let label = if self.theme.dark { "Claro" } else { "Escuro" };
-                        if ui.button(label).clicked() {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let (label, icon) = if self.theme.dark {
+                            ("Claro", crate::icons::SUN)
+                        } else {
+                            ("Escuro", crate::icons::MOON)
+                        };
+                        if widgets::ghost_button(ui, &widgets::icon_text(icon, label))
+                            .on_hover_text("Alternar tema")
+                            .clicked()
+                        {
                             self.theme = if self.theme.dark {
                                 Theme::light()
                             } else {
@@ -415,12 +824,128 @@ impl FileRskApp {
                             };
                             apply_theme(ui.ctx(), self.theme);
                         }
-                        if ui.button("Log").clicked() {
+                        if widgets::ghost_button(
+                            ui,
+                            &widgets::icon_text(crate::icons::SCROLL, "Log"),
+                        )
+                        .clicked()
+                        {
                             self.show_log = !self.show_log;
+                            if self.show_log {
+                                self.show_sites = false;
+                            }
                         }
+                        if widgets::ghost_button(
+                            ui,
+                            &widgets::icon_text(crate::icons::HARD_DRIVES, "Sites"),
+                        )
+                        .clicked()
+                        {
+                            self.show_sites = true;
+                            self.show_log = false;
+                        }
+                        self.recent_menu(ui);
                     });
                 });
+                ui.add_space(6.0);
+                if self.connected.is_some() {
+                    self.draw_connected_bar(ui);
+                } else {
+                    self.draw_connect_form(ui);
+                }
             });
+    }
+
+    fn draw_connect_form(&mut self, ui: &mut egui::Ui) {
+        let theme = self.theme;
+        ui.horizontal(|ui| {
+            ui.add_sized(
+                [190.0, 28.0],
+                egui::TextEdit::singleline(&mut self.form.host).hint_text("Servidor (host)"),
+            )
+            .on_hover_text("Endereço do servidor FTP");
+            ui.add_sized(
+                [54.0, 28.0],
+                egui::TextEdit::singleline(&mut self.form.port).hint_text("Porta"),
+            );
+            ui.add_sized(
+                [126.0, 28.0],
+                egui::TextEdit::singleline(&mut self.form.username).hint_text("Usuário"),
+            );
+            ui.add_sized(
+                [104.0, 28.0],
+                egui::TextEdit::singleline(&mut self.form.password)
+                    .password(!self.form.show_password)
+                    .hint_text("Senha"),
+            );
+            // Olho para conferir o que foi digitado sem trocar o campo.
+            let (eye, tip) = if self.form.show_password {
+                (crate::icons::EYE_SLASH, "Ocultar senha")
+            } else {
+                (crate::icons::EYE, "Mostrar senha")
+            };
+            if widgets::icon_button(ui, theme, eye, tip).clicked() {
+                self.form.show_password = !self.form.show_password;
+            }
+            egui::ComboBox::from_id_salt("protocol")
+                .width(136.0)
+                .selected_text(protocol_label(self.form.protocol))
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(
+                        &mut self.form.protocol,
+                        filersk_domain::Protocol::Ftp,
+                        "FTP",
+                    );
+                    ui.selectable_value(
+                        &mut self.form.protocol,
+                        filersk_domain::Protocol::FtpsExplicit,
+                        "FTPS explícito",
+                    );
+                    ui.selectable_value(
+                        &mut self.form.protocol,
+                        filersk_domain::Protocol::FtpsImplicit,
+                        "FTPS implícito",
+                    );
+                });
+            if widgets::primary_button(ui, theme, "Conectar").clicked() {
+                self.connect();
+            }
+            if widgets::ghost_button(ui, "Salvar").clicked() {
+                self.open_save_dialog();
+            }
+        });
+    }
+
+    fn draw_connected_bar(&mut self, ui: &mut egui::Ui) {
+        let theme = self.theme;
+        let Some(info) = self.connected.clone() else {
+            return;
+        };
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(&info.site_name)
+                    .size(13.0)
+                    .strong()
+                    .color(theme.fg_primary()),
+            );
+            ui.label(
+                RichText::new(format!("{}:{}", info.host, info.port))
+                    .size(12.0)
+                    .color(theme.fg_muted()),
+            );
+            if info.tls {
+                widgets::badge(ui, theme.success(), "TLS");
+            }
+            widgets::badge(ui, theme.accent(), protocol_label(self.form.protocol));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if widgets::ghost_button(ui, "Desconectar").clicked() {
+                    self.handle.send(Command::Disconnect);
+                }
+                if widgets::ghost_button(ui, "Salvar site").clicked() {
+                    self.open_save_dialog();
+                }
+            });
+        });
     }
 
     fn draw_status(&mut self, ui: &mut egui::Ui) {
@@ -452,21 +977,25 @@ impl FileRskApp {
             .filter(|row| row.direction == "download")
             .map(|row| row.bytes_per_second)
             .sum();
+        let selected = match self.active {
+            PaneKind::Local => self.local.model.selection_len(),
+            PaneKind::Remote => self.remote.model.selection_len(),
+        };
 
         egui::Panel::bottom("status")
             .frame(
                 egui::Frame::NONE
                     .fill(theme.bg_panel())
-                    .inner_margin(egui::Margin::symmetric(12, 6)),
+                    .inner_margin(Margin::symmetric(Theme::MARGIN_I8, 6)),
             )
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let (dot, color) = if self.connected.is_some() {
-                        ("•", theme.success())
+                        ("●", theme.success())
                     } else {
-                        ("•", theme.fg_muted())
+                        ("●", theme.fg_dim())
                     };
-                    ui.label(egui::RichText::new(dot).color(color));
+                    ui.label(RichText::new(dot).color(color).size(9.0));
                     let connection = self.connected.as_ref().map_or_else(
                         || "Desconectado".to_owned(),
                         |info| {
@@ -479,17 +1008,45 @@ impl FileRskApp {
                             )
                         },
                     );
-                    ui.label(connection);
-                    ui.separator();
-                    ui.label(format!("{active} ativas · {pending} na fila"));
-                    ui.separator();
-                    ui.label(format!(
-                        "↑ {}/s · ↓ {}/s",
-                        filersk_domain::entry::format_size(up),
-                        filersk_domain::entry::format_size(down)
-                    ));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(egui::RichText::new(&self.status).color(theme.fg_muted()));
+                    ui.label(RichText::new(connection).size(11.5));
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(format!("{active} ativas · {pending} na fila"))
+                            .size(11.5)
+                            .color(theme.fg_muted()),
+                    );
+                    ui.label(
+                        RichText::new(format!(
+                            "↑ {}/s · ↓ {}/s",
+                            filersk_domain::entry::format_size(up),
+                            filersk_domain::entry::format_size(down)
+                        ))
+                        .size(11.5)
+                        .color(theme.fg_muted()),
+                    );
+                    if selected > 0 {
+                        widgets::badge(ui, theme.accent(), &selection_label(selected));
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if widgets::icon_button(
+                            ui,
+                            theme,
+                            if self.show_queue {
+                                crate::icons::CARET_DOWN
+                            } else {
+                                crate::icons::CARET_RIGHT
+                            },
+                            "Mostrar/ocultar fila",
+                        )
+                        .clicked()
+                        {
+                            self.show_queue = !self.show_queue;
+                        }
+                        ui.label(
+                            RichText::new(&self.status)
+                                .size(11.0)
+                                .color(theme.fg_muted()),
+                        );
                     });
                 });
             });
@@ -501,65 +1058,125 @@ impl FileRskApp {
     )]
     fn draw_queue(&mut self, ui: &mut egui::Ui) {
         let theme = self.theme;
+        // `resizable` + `set_min_size`: o `Panel` persiste o retângulo do conteúdo; sem
+        // preencher a área, a fila vazia encolhia de volta ao mínimo após o arrasto.
+        // O teto deixa sempre espaço para o painel duplo e a barra de status.
+        let available = ui.available_height();
+        let max_height = (available * 0.55).max(96.0);
         egui::Panel::bottom("queue")
             .resizable(true)
-            .default_size(200.0)
-            .min_size(120.0)
+            .min_size(72.0)
+            .max_size(max_height)
+            .default_size(if self.queue.is_empty() { 96.0 } else { 180.0 })
             .frame(
                 egui::Frame::NONE
                     .fill(theme.bg_panel())
-                    .inner_margin(egui::Margin::symmetric(12, 6)),
+                    .inner_margin(Margin::symmetric(Theme::MARGIN_I8, 6)),
             )
             .show(ui, |ui| {
+                ui.set_min_size(ui.available_size());
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("Fila").strong());
-                    if ui
-                        .button(if self.queue_running {
-                            "Pausar"
-                        } else {
-                            "Retomar"
-                        })
+                    ui.label(RichText::new("Fila").strong());
+                    if !self.queue.is_empty() {
+                        widgets::badge(ui, theme.accent(), &self.queue.len().to_string());
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if widgets::ghost_button(ui, "Limpar concluídos").clicked() {
+                            self.handle.send(Command::ClearFinished);
+                        }
+                        if widgets::ghost_button(
+                            ui,
+                            if self.queue_running {
+                                "Pausar"
+                            } else {
+                                "Retomar"
+                            },
+                        )
                         .clicked()
-                    {
-                        self.queue_running = !self.queue_running;
-                        self.handle
-                            .send(Command::SetQueueRunning(self.queue_running));
-                    }
-                    if ui.button("Limpar concluídos").clicked() {
-                        self.handle.send(Command::ClearFinished);
-                    }
-                    ui.label(
-                        egui::RichText::new(format!("{}/{} conexões", self.max_concurrent, 10))
-                            .color(theme.fg_muted()),
-                    );
+                        {
+                            self.queue_running = !self.queue_running;
+                            self.handle
+                                .send(Command::SetQueueRunning(self.queue_running));
+                        }
+                        ui.label(
+                            RichText::new(format!("{} conexões", self.max_concurrent))
+                                .size(11.0)
+                                .color(theme.fg_muted()),
+                        );
+                    });
                 });
+                ui.add_space(4.0);
 
                 if self.queue.is_empty() {
-                    ui.label(egui::RichText::new("Nenhuma transferência.").color(theme.fg_muted()));
+                    ui.label(
+                        RichText::new("Nenhuma transferência na fila")
+                            .size(11.5)
+                            .color(theme.fg_dim()),
+                    );
                     return;
                 }
 
-                let mut actions: Vec<(u8, filersk_domain::ItemId)> = Vec::new();
-                TableBuilder::new(ui)
+                let mut actions: Vec<(u8, ItemId)> = Vec::new();
+                // O corpo rola dentro do que sobra do painel. `min_scrolled_height` fica baixo:
+                // se ele exigir a altura toda, o painel cresce a cada frame e o arrasto da
+                // divisória "volta" sozinho.
+                let body_height = (ui.available_height() - Theme::HEADER_HEIGHT - 4.0).max(40.0);
+                egui_extras::TableBuilder::new(ui)
                     .id_salt("queue_table")
-                    .striped(true)
-                    .cell_margin(egui::Margin::symmetric(6, 2))
-                    .column(Column::initial(240.0).at_least(140.0).clip(true))
-                    .column(Column::initial(70.0))
-                    .column(Column::remainder().at_least(160.0))
-                    .column(Column::initial(150.0))
-                    .header(22.0, |mut header| {
+                    .striped(false)
+                    .auto_shrink([false, true])
+                    .min_scrolled_height(40.0)
+                    .max_scroll_height(body_height)
+                    .cell_margin(Margin::symmetric(6, 2))
+                    .column(
+                        egui_extras::Column::initial(250.0)
+                            .at_least(140.0)
+                            .clip(true),
+                    )
+                    .column(egui_extras::Column::initial(70.0))
+                    .column(egui_extras::Column::remainder().at_least(170.0))
+                    .column(egui_extras::Column::initial(90.0))
+                    .column(egui_extras::Column::initial(220.0))
+                    .header(Theme::HEADER_HEIGHT, |mut header| {
                         header.col(|ui| {
-                            ui.strong("Arquivo");
+                            ui.label(
+                                RichText::new("Arquivo")
+                                    .size(10.5)
+                                    .strong()
+                                    .color(theme.fg_muted()),
+                            );
                         });
                         header.col(|ui| {
-                            ui.strong("Ação");
+                            ui.label(
+                                RichText::new("Ação")
+                                    .size(10.5)
+                                    .strong()
+                                    .color(theme.fg_muted()),
+                            );
                         });
                         header.col(|ui| {
-                            ui.strong("Progresso");
+                            ui.label(
+                                RichText::new("Progresso")
+                                    .size(10.5)
+                                    .strong()
+                                    .color(theme.fg_muted()),
+                            );
                         });
                         header.col(|ui| {
-                            ui.strong("Estado");
+                            ui.label(
+                                RichText::new("Velocidade")
+                                    .size(10.5)
+                                    .strong()
+                                    .color(theme.fg_muted()),
+                            );
+                        });
+                        header.col(|ui| {
+                            ui.label(
+                                RichText::new("Estado")
+                                    .size(10.5)
+                                    .strong()
+                                    .color(theme.fg_muted()),
+                            );
                         });
                     })
                     .body(|body| {
@@ -569,41 +1186,98 @@ impl FileRskApp {
                                 return;
                             };
                             row.col(|ui| {
-                                ui.label(item.name.as_str());
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&item.name).color(theme.fg_primary()),
+                                    )
+                                    .truncate(),
+                                )
+                                .on_hover_text(&item.remote_path);
                             });
                             row.col(|ui| {
-                                ui.label(item.direction);
+                                ui.label(
+                                    RichText::new(direction_label(item.direction))
+                                        .size(11.0)
+                                        .color(theme.fg_muted()),
+                                );
                             });
                             row.col(|ui| {
                                 let progress = item.progress().unwrap_or(0.0);
+                                let text = match item.total {
+                                    Some(total) => format!(
+                                        "{} / {}",
+                                        filersk_domain::entry::format_size(item.bytes_done),
+                                        filersk_domain::entry::format_size(total)
+                                    ),
+                                    None => filersk_domain::entry::format_size(item.bytes_done),
+                                };
                                 ui.add(
                                     egui::ProgressBar::new(progress)
                                         .desired_width(ui.available_width() - 4.0)
-                                        .text(match item.progress() {
-                                            Some(value) => format!("{:.0}%", value * 100.0),
-                                            None => "—".to_owned(),
-                                        }),
+                                        .fill(widgets::state_color(theme, item.state))
+                                        .corner_radius(CornerRadius::same(4))
+                                        .text(RichText::new(text).size(10.5)),
+                                );
+                            });
+                            row.col(|ui| {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{}/s",
+                                        filersk_domain::entry::format_size(item.bytes_per_second)
+                                    ))
+                                    .size(11.0)
+                                    .color(theme.fg_muted()),
                                 );
                             });
                             row.col(|ui| {
                                 ui.horizontal(|ui| {
-                                    ui.label(state_label(item.state));
+                                    widgets::badge(
+                                        ui,
+                                        widgets::state_color(theme, item.state),
+                                        state_label(item.state),
+                                    );
                                     if item.state == TransferState::Running {
-                                        if ui.small_button("Pausar").clicked() {
+                                        if widgets::icon_button(
+                                            ui,
+                                            theme,
+                                            crate::icons::PAUSE,
+                                            "Pausar",
+                                        )
+                                        .clicked()
+                                        {
                                             actions.push((0, item.id));
                                         }
-                                        if ui.small_button("Cancelar").clicked() {
+                                        if widgets::icon_button(
+                                            ui,
+                                            theme,
+                                            crate::icons::X,
+                                            "Cancelar",
+                                        )
+                                        .clicked()
+                                        {
                                             actions.push((1, item.id));
                                         }
                                     } else if matches!(
                                         item.state,
                                         TransferState::Paused | TransferState::Failed
-                                    ) && ui.small_button("Retomar").clicked()
+                                    ) && widgets::icon_button(
+                                        ui,
+                                        theme,
+                                        crate::icons::PLAY,
+                                        "Retomar",
+                                    )
+                                    .clicked()
                                     {
                                         actions.push((2, item.id));
                                     }
                                     if item.state.is_terminal()
-                                        && ui.small_button("Remover").clicked()
+                                        && widgets::icon_button(
+                                            ui,
+                                            theme,
+                                            crate::icons::TRASH,
+                                            "Remover",
+                                        )
+                                        .clicked()
                                     {
                                         actions.push((3, item.id));
                                     }
@@ -629,29 +1303,77 @@ impl FileRskApp {
         }
         let theme = self.theme;
         let mut open = true;
+        let mut clear = false;
         egui::Window::new("Log")
             .open(&mut open)
-            .default_size([640.0, 320.0])
+            .default_size([760.0, 380.0])
+            .default_pos(egui::pos2(
+                ui.ctx().content_rect().center().x - 380.0,
+                150.0,
+            ))
             .show(ui.ctx(), |ui| {
+                ui.horizontal(|ui| {
+                    for filter in [
+                        LogFilter::All,
+                        LogFilter::Info,
+                        LogFilter::Warn,
+                        LogFilter::Error,
+                    ] {
+                        ui.selectable_value(&mut self.log_filter, filter, filter.label());
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if widgets::ghost_button(ui, "Limpar").clicked() {
+                            clear = true;
+                        }
+                    });
+                });
+                ui.separator();
                 egui::ScrollArea::vertical()
                     .stick_to_bottom(true)
+                    .auto_shrink([false, false])
                     .show(ui, |ui| {
                         for line in &self.logs {
+                            if !self.log_filter.matches(line.level) {
+                                continue;
+                            }
                             let color = match line.level {
                                 LogLevel::Info => theme.fg_primary(),
                                 LogLevel::Warn => theme.warning(),
                                 LogLevel::Error => theme.error(),
                             };
                             ui.label(
-                                egui::RichText::new(&line.message)
+                                RichText::new(&line.message)
                                     .color(color)
                                     .monospace()
-                                    .size(12.0),
+                                    .size(11.5),
                             );
                         }
                     });
             });
         self.show_log = open;
+        if clear {
+            self.logs.clear();
+        }
+    }
+
+    fn recents_footer(&self, ui: &mut egui::Ui, clear: &mut bool) {
+        if self.recents.is_empty() {
+            return;
+        }
+        let theme = self.theme;
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("Histórico de conexões recentes")
+                    .size(11.0)
+                    .color(theme.fg_muted()),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if widgets::ghost_button(ui, "Limpar recentes").clicked() {
+                    *clear = true;
+                }
+            });
+        });
     }
 
     fn draw_sites(&mut self, ui: &mut egui::Ui) {
@@ -661,384 +1383,662 @@ impl FileRskApp {
         let theme = self.theme;
         let mut open = true;
         let mut connect: Option<Site> = None;
-        let mut delete: Option<filersk_domain::SiteId> = None;
+        let mut delete: Option<SiteId> = None;
+        let mut clear_recents = false;
 
         egui::Window::new("Sites salvos")
             .open(&mut open)
-            .default_size([420.0, 320.0])
+            .default_size([520.0, 440.0])
+            .default_pos(egui::pos2(
+                ui.ctx().content_rect().center().x - 260.0,
+                130.0,
+            ))
             .show(ui.ctx(), |ui| {
                 if self.sites.is_empty() {
-                    ui.label(egui::RichText::new("Nenhum site salvo.").color(theme.fg_muted()));
-                }
-                for site in &self.sites {
-                    ui.horizontal(|ui| {
-                        ui.label(format!("{} ({})", site.name, site.host));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("Excluir").clicked() {
-                                delete = Some(site.id);
-                            }
-                            if ui.small_button("Conectar").clicked() {
-                                connect = Some(site.clone());
-                            }
-                        });
+                    ui.add_space(12.0);
+                    ui.vertical_centered(|ui| {
+                        ui.label(
+                            RichText::new("Nenhum site salvo")
+                                .size(13.0)
+                                .color(theme.fg_muted()),
+                        );
+                        ui.label(
+                            RichText::new("Preencha a barra de conexão e clique em Salvar.")
+                                .size(11.0)
+                                .color(theme.fg_dim()),
+                        );
                     });
-                    ui.separator();
                 }
+                egui::ScrollArea::vertical()
+                    .max_height(280.0)
+                    .show(ui, |ui| {
+                        for site in &self.sites {
+                            egui::Frame::NONE
+                                .fill(theme.bg_elevated())
+                                .stroke(Stroke::new(1.0, theme.border()))
+                                .corner_radius(CornerRadius::same(8))
+                                .inner_margin(Margin::same(10))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.vertical(|ui| {
+                                            ui.label(
+                                                RichText::new(&site.name)
+                                                    .strong()
+                                                    .color(theme.fg_primary()),
+                                            );
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "{}:{} · {}",
+                                                    site.host,
+                                                    site.port,
+                                                    protocol_label(site.protocol)
+                                                ))
+                                                .size(11.0)
+                                                .color(theme.fg_muted()),
+                                            );
+                                        });
+                                        ui.with_layout(
+                                            Layout::right_to_left(Align::Center),
+                                            |ui| {
+                                                if widgets::ghost_button(ui, "Excluir").clicked() {
+                                                    delete = Some(site.id);
+                                                }
+                                                if widgets::primary_button(ui, theme, "Conectar")
+                                                    .clicked()
+                                                {
+                                                    connect = Some(site.clone());
+                                                }
+                                            },
+                                        );
+                                    });
+                                });
+                            ui.add_space(6.0);
+                        }
+                    });
+
+                self.recents_footer(ui, &mut clear_recents);
             });
 
         if let Some(site) = connect {
-            self.form.host.clone_from(&site.host);
-            self.form.port = site.port.to_string();
-            self.form.username = site
-                .username
-                .clone()
-                .unwrap_or_else(|| "anonymous".to_owned());
-            self.form.protocol = site.protocol;
-            self.form.site_name.clone_from(&site.name);
-            let password = filersk_app::core_password(site.id).unwrap_or_default();
-            self.handle.send(Command::Connect {
-                site,
-                password,
-                remote_dir: None,
-            });
+            self.connect_saved(site);
             self.show_sites = false;
         }
         if let Some(id) = delete {
             self.handle.send(Command::DeleteSite(id));
         }
+        if clear_recents {
+            self.handle.send(Command::ClearRecents);
+        }
         self.show_sites = open;
     }
 
-    fn draw_panes(&mut self, ui: &mut egui::Ui) {
+    fn draw_save_site(&mut self, ui: &mut egui::Ui) {
+        if !self.show_save_site {
+            return;
+        }
+        let theme = self.theme;
+        let mut open = true;
+        let mut save = false;
+        egui::Window::new("Salvar conexão")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(360.0)
+            .show(ui.ctx(), |ui| {
+                ui.label(
+                    RichText::new("Nome do site")
+                        .size(11.0)
+                        .color(theme.fg_muted()),
+                );
+                ui.add_sized(
+                    [320.0, 28.0],
+                    egui::TextEdit::singleline(&mut self.save_site_name),
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new("A senha fica no Windows Credential Manager.")
+                        .size(10.5)
+                        .color(theme.fg_dim()),
+                );
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if widgets::primary_button(ui, theme, "Salvar").clicked() {
+                        save = true;
+                    }
+                    if widgets::ghost_button(ui, "Cancelar").clicked() {
+                        self.show_save_site = false;
+                    }
+                });
+            });
+        if save {
+            self.save_site();
+        } else if !open {
+            self.show_save_site = false;
+        }
+    }
+
+    fn draw_error(&mut self, ui: &mut egui::Ui) {
+        let Some(error) = self.error.clone() else {
+            return;
+        };
+        let theme = self.theme;
+        let mut open = true;
+        egui::Window::new("Erro")
+            .collapsible(false)
+            .resizable(false)
+            .open(&mut open)
+            .show(ui.ctx(), |ui| {
+                ui.label(RichText::new(error).color(theme.error()));
+                ui.add_space(6.0);
+                if widgets::ghost_button(ui, "Fechar").clicked() {
+                    self.error = None;
+                }
+            });
+        if !open {
+            self.error = None;
+        }
+    }
+
+    fn draw_panes(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame) {
         let theme = self.theme;
         egui::CentralPanel::default()
-            .frame(
-                egui::Frame::NONE
-                    .fill(theme.bg_app())
-                    .inner_margin(egui::Margin::same(8)),
-            )
+            .frame(egui::Frame::NONE.fill(theme.bg_app()))
             .show(ui, |ui| {
-                let width = (ui.available_width() - Theme::GAP) / 2.0;
-                ui.horizontal_top(|ui| {
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(width, ui.available_height()),
-                        egui::Layout::top_down(egui::Align::Min),
-                        |ui| self.draw_local_pane(ui),
-                    );
+                // Retângulos explícitos a partir da janela: margem externa e vão central usam
+                // o mesmo token, então os painéis ficam simétricos, com a mesma altura e
+                // nenhum encosta na borda.
+                let area = ui.available_rect_before_wrap();
+                let content = ui.ctx().content_rect();
+                let margin = Theme::MARGIN;
+                let gap = Theme::PANE_GAP;
+                let inner = egui::Rect::from_min_max(
+                    egui::pos2(content.min.x + margin, area.min.y + margin),
+                    egui::pos2(content.max.x - margin, area.max.y - margin),
+                );
+                if inner.height() < 120.0 {
+                    return;
+                }
+                let width = ((inner.width() - gap) / 2.0).max(160.0);
+                let size = egui::vec2(width, inner.height());
+                let left = egui::Rect::from_min_size(inner.min, size);
+                let right = egui::Rect::from_min_size(
+                    egui::pos2(inner.min.x + width + gap, inner.min.y),
+                    size,
+                );
+                self.draw_local_pane(ui, frame, left);
+                self.draw_remote_pane(ui, right);
+            });
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "painel local: cabeçalho, filtro, tabela e rodapé"
+    )]
+    fn draw_local_pane(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame, rect: egui::Rect) {
+        let theme = self.theme;
+        let active = self.active == PaneKind::Local;
+        let mut event: Option<TableEvent> = None;
+        let mut nav: Option<PathBuf> = None;
+        let mut refresh = false;
+        let mut up = false;
+        let mut pick = false;
+        let mut filter_changed = false;
+        let mut toggle_all: Option<bool> = None;
+        let mut upload = false;
+
+        widgets::card(ui, theme, rect, active, |ui, inner| {
+            ui.horizontal(|ui| {
+                widgets::pane_title(ui, theme, "LOCAL", active);
+                ui.add_space(2.0);
+                if widgets::icon_button(ui, theme, crate::icons::ARROW_LEFT, "Voltar um nível")
+                    .clicked()
+                {
+                    up = true;
+                }
+                if widgets::icon_button(ui, theme, crate::icons::ARROWS_CLOCKWISE, "Atualizar")
+                    .clicked()
+                {
+                    refresh = true;
+                }
+                if widgets::icon_button(
+                    ui,
+                    theme,
+                    crate::icons::FOLDER_OPEN,
+                    "Abrir pasta no Windows Explorer",
+                )
+                .clicked()
+                {
+                    pick = true;
+                }
+                let response = ui.add_sized(
+                    [ui.available_width(), 26.0],
+                    egui::TextEdit::singleline(&mut self.local.path_edit)
+                        .font(egui::TextStyle::Monospace)
+                        .hint_text("Caminho local"),
+                );
+                if response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
+                    nav = Some(PathBuf::from(self.local.path_edit.clone()));
+                }
+            });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                let response = ui.add_sized(
+                    [180.0, 26.0],
+                    egui::TextEdit::singleline(&mut self.local.filter)
+                        .hint_text("Filtrar nesta pasta…"),
+                );
+                if response.changed() {
+                    filter_changed = true;
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let selected = self.local.model.selection_len();
+                    let all_selected = self.local.model.all_selected();
+                    let can_upload = selected > 0 && self.connected.is_some();
+                    let label = widgets::icon_text(crate::icons::ARROW_RIGHT, "Enviar");
+                    let transfer = if can_upload {
+                        widgets::primary_button(ui, theme, &label)
+                    } else {
+                        ui.add_enabled(false, egui::Button::new(label))
+                    };
+                    if transfer.clicked() {
+                        upload = true;
+                    }
                     ui.add_space(Theme::GAP);
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(width, ui.available_height()),
-                        egui::Layout::top_down(egui::Align::Min),
-                        |ui| self.draw_remote_pane(ui),
-                    );
+                    let toggle_label = if all_selected {
+                        "Desselecionar tudo"
+                    } else {
+                        "Selecionar tudo"
+                    };
+                    if widgets::ghost_button(ui, toggle_label).clicked() {
+                        toggle_all = Some(!all_selected);
+                    }
                 });
             });
+            ui.add_space(2.0);
+
+            // Rodapé ancorado no fundo do cartão; a tabela ocupa exatamente o espaço entre o
+            // cursor atual e o topo do rodapé, então nenhuma linha fica cortada por ele.
+            let footer_height = 32.0;
+            let footer_top = inner.bottom() - footer_height;
+            let table_height = (footer_top - ui.cursor().top() - 2.0).max(60.0);
+            if self.local.model.view().is_empty() {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), table_height),
+                    Layout::top_down(Align::Center),
+                    |ui| {
+                        ui.add_space((table_height / 2.0 - 18.0).max(8.0));
+                        let message = if self.local.filter.trim().is_empty() {
+                            "Pasta vazia"
+                        } else {
+                            "Nada corresponde ao filtro"
+                        };
+                        ui.label(RichText::new(message).size(12.0).color(theme.fg_muted()));
+                    },
+                );
+            } else {
+                // Retângulo fixo + clip: a tabela nunca invade o rodapé do painel.
+                let (table_rect, _) = ui.allocate_exact_size(
+                    egui::vec2(ui.available_width(), table_height),
+                    Sense::hover(),
+                );
+                ui.scope_builder(egui::UiBuilder::new().max_rect(table_rect), |ui| {
+                    ui.set_clip_rect(table_rect);
+                    event = dirview::draw_table(
+                        ui,
+                        theme,
+                        "local_table",
+                        &self.local.model,
+                        "Enviar",
+                        table_height,
+                    );
+                });
+            }
+            if let Some(event) = event {
+                self.handle_local_event(ui.ctx(), event);
+            }
+            let footer = egui::Rect::from_min_size(
+                egui::pos2(inner.left(), footer_top),
+                egui::vec2(inner.width(), footer_height),
+            );
+            widgets::footer_bar(ui, theme, footer);
+            ui.scope_builder(egui::UiBuilder::new().max_rect(footer), |ui| {
+                ui.set_clip_rect(footer);
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let count = self.local.model.view().len();
+                    let selected = self.local.model.selection_len();
+                    ui.label(
+                        RichText::new(items_label(count))
+                            .size(11.0)
+                            .color(theme.fg_muted()),
+                    );
+                    if selected > 0 {
+                        // O contador de selecionados já vive na barra de status; aqui fica só o
+                        // tamanho, que a barra não mostra.
+                        ui.label(
+                            RichText::new(format!(
+                                "· {}",
+                                filersk_domain::entry::format_size(
+                                    self.local.model.selected_bytes()
+                                )
+                            ))
+                            .size(11.0)
+                            .color(theme.fg_muted()),
+                        );
+                    }
+                });
+            });
+        });
+
+        if filter_changed {
+            let filter = self.local.filter.clone();
+            self.local.model.set_filter(filter);
+        }
+        if let Some(select) = toggle_all {
+            if select {
+                self.local.model.select_all();
+            } else {
+                self.local.model.clear_selection();
+            }
+        }
+        if upload {
+            self.upload_selection();
+        }
+        if refresh {
+            self.reload_local();
+        }
+        if up {
+            self.go_up_local();
+        }
+        if pick {
+            // `set_parent` faz o diálogo ser *owned* pela janela principal: sem isso o
+            // Explorer abre atrás do app, sem z-order garantido.
+            if let Some(folder) = rfd::FileDialog::new()
+                .set_parent(frame)
+                .set_directory(&self.local.path)
+                .pick_folder()
+            {
+                self.navigate_local(folder);
+            }
+        }
+        if let Some(path) = nav {
+            self.navigate_local(path);
+        }
     }
 
     #[expect(
         clippy::too_many_lines,
-        reason = "painel local: barra de caminho, tabela e ações de seleção"
+        reason = "painel remoto: cabeçalho, trilha, filtro, tabela e rodapé"
     )]
-    fn draw_local_pane(&mut self, ui: &mut egui::Ui) {
+    fn draw_remote_pane(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
         let theme = self.theme;
-        egui::Frame::NONE
-            .fill(theme.bg_panel())
-            .corner_radius(egui::CornerRadius::same(6))
-            .inner_margin(egui::Margin::same(6))
-            .show(ui, |ui| {
+        let active = self.active == PaneKind::Remote;
+        let mut event: Option<TableEvent> = None;
+        let mut refresh = false;
+        let mut up = false;
+        let mut filter_changed = false;
+        let mut toggle_all: Option<bool> = None;
+        let mut download = false;
+        let mut recent_click: Option<RecentConnection> = None;
+
+        widgets::card(ui, theme, rect, active, |ui, inner| {
+            ui.horizontal(|ui| {
+                widgets::pane_title(ui, theme, "REMOTO", active);
+                ui.add_space(2.0);
+                if widgets::icon_button(ui, theme, crate::icons::ARROW_LEFT, "Voltar um nível")
+                    .clicked()
+                {
+                    up = true;
+                }
+                if widgets::icon_button(ui, theme, crate::icons::ARROWS_CLOCKWISE, "Atualizar")
+                    .clicked()
+                {
+                    refresh = true;
+                }
+                if self.remote.loading {
+                    ui.spinner();
+                }
+                draw_remote_breadcrumbs(ui, theme, &self.remote.path, &self.handle);
+            });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                let response = ui.add_sized(
+                    [180.0, 26.0],
+                    egui::TextEdit::singleline(&mut self.remote.filter)
+                        .hint_text("Filtrar nesta pasta…"),
+                );
+                if response.changed() {
+                    filter_changed = true;
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let selected = self.remote.model.selection_len();
+                    let all_selected = self.remote.model.all_selected();
+                    let can_download = selected > 0 && self.connected.is_some();
+                    let label = widgets::icon_text(crate::icons::ARROW_LEFT, "Baixar");
+                    let transfer = if can_download {
+                        widgets::primary_button(ui, theme, &label)
+                    } else {
+                        ui.add_enabled(false, egui::Button::new(label))
+                    };
+                    if transfer.clicked() {
+                        download = true;
+                    }
+                    ui.add_space(Theme::GAP);
+                    let toggle_label = if all_selected {
+                        "Desselecionar tudo"
+                    } else {
+                        "Selecionar tudo"
+                    };
+                    if widgets::ghost_button(ui, toggle_label).clicked() {
+                        toggle_all = Some(!all_selected);
+                    }
+                });
+            });
+            ui.add_space(2.0);
+
+            if self.connected.is_none() {
+                // `available_height` não é recortado pelo cartão; usamos o cursor atual
+                // até o fim do retângulo do painel para centralizar de verdade.
+                let height = (ui.max_rect().bottom() - ui.cursor().top()).max(120.0);
+                let recents = self.recents.len().min(5);
+                // Altura do bloco (título + subtítulo + botões de recentes).
+                let block = 20.0 + 4.0 + 16.0 + 14.0 + recents as f32 * 28.0;
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), height),
+                    Layout::top_down(Align::Center),
+                    |ui| {
+                        ui.add_space(((height - block) / 2.0).max(16.0));
+                        ui.label(
+                            RichText::new("Conecte-se para navegar")
+                                .size(15.0)
+                                .color(theme.fg_muted()),
+                        );
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new("Use a barra acima ou retome uma conexão recente.")
+                                .size(11.5)
+                                .color(theme.fg_dim()),
+                        );
+                        ui.add_space(14.0);
+                        for recent in self.recents.iter().take(5) {
+                            let text =
+                                format!("{}  ·  {}", recent.site_name, recent.display_target());
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new(text).size(12.0).color(theme.fg_primary()),
+                                    )
+                                    .fill(theme.bg_elevated())
+                                    .stroke(Stroke::new(1.0, theme.border()))
+                                    .corner_radius(CornerRadius::same(Theme::RADIUS_CONTROL))
+                                    .min_size(egui::vec2(0.0, 26.0)),
+                                )
+                                .clicked()
+                            {
+                                recent_click = Some(recent.clone());
+                            }
+                            ui.add_space(2.0);
+                        }
+                    },
+                );
+                return;
+            }
+
+            let footer_height = 32.0;
+            let footer_top = inner.bottom() - footer_height;
+            let table_height = (footer_top - ui.cursor().top() - 2.0).max(60.0);
+            if self.remote.model.view().is_empty() {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), table_height),
+                    Layout::top_down(Align::Center),
+                    |ui| {
+                        ui.add_space((table_height / 2.0 - 18.0).max(8.0));
+                        let message = if self.remote.filter.trim().is_empty() {
+                            "Pasta vazia"
+                        } else {
+                            "Nada corresponde ao filtro"
+                        };
+                        ui.label(RichText::new(message).size(12.0).color(theme.fg_muted()));
+                    },
+                );
+            } else {
+                // Retângulo fixo + clip, igual ao painel local: nada invade o rodapé.
+                let (table_rect, _) = ui.allocate_exact_size(
+                    egui::vec2(ui.available_width(), table_height),
+                    Sense::hover(),
+                );
+                ui.scope_builder(egui::UiBuilder::new().max_rect(table_rect), |ui| {
+                    ui.set_clip_rect(table_rect);
+                    event = dirview::draw_table(
+                        ui,
+                        theme,
+                        "remote_table",
+                        &self.remote.model,
+                        "Baixar",
+                        table_height,
+                    );
+                });
+            }
+            if let Some(event) = event {
+                self.handle_remote_event(ui.ctx(), event);
+            }
+            let footer = egui::Rect::from_min_size(
+                egui::pos2(inner.left(), footer_top),
+                egui::vec2(inner.width(), footer_height),
+            );
+            widgets::footer_bar(ui, theme, footer);
+            ui.scope_builder(egui::UiBuilder::new().max_rect(footer), |ui| {
+                ui.set_clip_rect(footer);
+                ui.add_space(6.0);
                 ui.horizontal(|ui| {
+                    let count = self.remote.model.view().len();
+                    let selected = self.remote.model.selection_len();
                     ui.label(
-                        egui::RichText::new("LOCAL")
+                        RichText::new(items_label(count))
                             .size(11.0)
                             .color(theme.fg_muted()),
                     );
-                    if ui.small_button("↑").clicked() {
-                        self.go_up_local();
-                    }
-                    if ui.small_button("⟳").clicked() {
-                        self.reload_local();
-                    }
-                    if ui
-                        .small_button("Pasta…")
-                        .on_hover_text("Escolher pasta local")
-                        .clicked()
-                    {
-                        if let Some(folder) = rfd::FileDialog::new()
-                            .set_directory(&self.local.path)
-                            .pick_folder()
-                        {
-                            self.local.path = folder;
-                            self.reload_local();
-                        }
-                    }
-                    let mut path_text = self.local.path.to_string_lossy().into_owned();
-                    if ui
-                        .add(
-                            egui::TextEdit::singleline(&mut path_text)
-                                .desired_width(ui.available_width() - 8.0),
-                        )
-                        .lost_focus()
-                        && ui.input(|input| input.key_pressed(egui::Key::Enter))
-                    {
-                        self.local.path = PathBuf::from(path_text);
-                        self.reload_local();
+                    if selected > 0 {
+                        ui.label(
+                            RichText::new(format!(
+                                "· {}",
+                                filersk_domain::entry::format_size(
+                                    self.remote.model.selected_bytes()
+                                )
+                            ))
+                            .size(11.0)
+                            .color(theme.fg_muted()),
+                        );
                     }
                 });
-                ui.add_space(4.0);
-
-                let mut open_dir: Option<PathBuf> = None;
-                let mut clicked: Option<(usize, bool)> = None;
-                let entries = &self.local.entries;
-                let selection = &mut self.local.selection;
-                let mut selection_local = selection.clone();
-
-                TableBuilder::new(ui)
-                    .id_salt("local_table")
-                    .striped(true)
-                    .cell_margin(egui::Margin::symmetric(6, 1))
-                    .column(Column::initial(260.0).at_least(120.0).clip(true))
-                    .column(Column::initial(80.0))
-                    .column(Column::remainder().at_least(110.0))
-                    .header(22.0, |mut header| {
-                        header.col(|ui| {
-                            ui.strong("Nome");
-                        });
-                        header.col(|ui| {
-                            ui.strong("Tamanho");
-                        });
-                        header.col(|ui| {
-                            ui.strong("Modificado");
-                        });
-                    })
-                    .body(|body| {
-                        body.rows(Theme::ROW_HEIGHT, entries.len(), |mut row| {
-                            let index = row.index();
-                            let Some(entry) = entries.get(index) else {
-                                return;
-                            };
-                            let is_selected = selection_local.contains(&index);
-                            row.col(|ui| {
-                                let label = if entry.is_dir {
-                                    format!("▸ {}", entry.name)
-                                } else {
-                                    format!("  {}", entry.name)
-                                };
-                                let response =
-                                    ui.selectable_label(is_selected, egui::RichText::new(label));
-                                if response.clicked() {
-                                    clicked = Some((index, false));
-                                }
-                                if response.double_clicked() {
-                                    clicked = Some((index, true));
-                                }
-                            });
-                            row.col(|ui| {
-                                ui.label(entry.size_text.as_ref());
-                            });
-                            row.col(|ui| {
-                                ui.label(entry.date_text.as_ref());
-                            });
-                        });
-                    });
-
-                if let Some((index, double)) = clicked {
-                    let modifiers = ui.input(|input| input.modifiers);
-                    if modifiers.ctrl || modifiers.command {
-                        if !selection_local.remove(&index) {
-                            selection_local.insert(index);
-                        }
-                    } else if modifiers.shift {
-                        selection_local.insert(index);
-                    } else {
-                        selection_local.clear();
-                        selection_local.insert(index);
-                    }
-                    if double {
-                        if let Some(entry) = entries.get(index) {
-                            if entry.is_dir {
-                                open_dir = Some(entry.path.clone());
-                            }
-                        }
-                    }
-                }
-
-                *selection = selection_local;
-                if let Some(path) = open_dir {
-                    self.local.path = path;
-                    self.reload_local();
-                }
             });
+        });
+
+        if filter_changed {
+            let filter = self.remote.filter.clone();
+            self.remote.model.set_filter(filter);
+        }
+        if let Some(select) = toggle_all {
+            if select {
+                self.remote.model.select_all();
+            } else {
+                self.remote.model.clear_selection();
+            }
+        }
+        if download {
+            self.transfer_selection();
+        }
+        if refresh {
+            let path = self.remote.path.clone();
+            self.remote.loading = true;
+            self.handle.send(Command::ListDir(path));
+        }
+        if up {
+            self.go_up_remote();
+        }
+        if let Some(recent) = recent_click {
+            self.connect_recent(&recent);
+        }
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "painel remoto: barra de caminho, tabela e ações de transferência"
-    )]
-    fn draw_remote_pane(&mut self, ui: &mut egui::Ui) {
-        let theme = self.theme;
-        egui::Frame::NONE
-            .fill(theme.bg_panel())
-            .corner_radius(egui::CornerRadius::same(6))
-            .inner_margin(egui::Margin::same(6))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new("REMOTO")
-                            .size(11.0)
-                            .color(theme.fg_muted()),
-                    );
-                    if ui.small_button("↑").clicked() {
-                        self.go_up_remote();
-                    }
-                    if ui.small_button("⟳").clicked() {
-                        let path = self.remote.path.clone();
-                        self.handle.send(Command::ListDir(path));
-                    }
-                    ui.label(egui::RichText::new(self.remote.path.as_str()).monospace());
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Enviar ↑").clicked() {
-                            self.upload_selection();
-                        }
-                        if ui.button("Baixar ↓").clicked() {
-                            self.transfer_selection();
-                        }
-                    });
-                });
-                ui.add_space(4.0);
+    fn go_up_local(&mut self) {
+        if let Some(parent) = self.local.path.parent() {
+            let parent = parent.to_path_buf();
+            self.navigate_local(parent);
+        }
+    }
 
-                let mut clicked: Option<(usize, bool)> = None;
-                let mut open_dir: Option<RemotePath> = None;
-                let entries = &self.remote.entries;
-                let mut selection_local = self.remote.selection.clone();
-
-                TableBuilder::new(ui)
-                    .id_salt("remote_table")
-                    .striped(true)
-                    .cell_margin(egui::Margin::symmetric(6, 1))
-                    .column(Column::initial(260.0).at_least(120.0).clip(true))
-                    .column(Column::initial(80.0))
-                    .column(Column::remainder().at_least(110.0))
-                    .header(22.0, |mut header| {
-                        header.col(|ui| {
-                            ui.strong("Nome");
-                        });
-                        header.col(|ui| {
-                            ui.strong("Tamanho");
-                        });
-                        header.col(|ui| {
-                            ui.strong("Modificado");
-                        });
-                    })
-                    .body(|body| {
-                        body.rows(Theme::ROW_HEIGHT, entries.len(), |mut row| {
-                            let index = row.index();
-                            let Some(entry) = entries.get(index) else {
-                                return;
-                            };
-                            let is_selected = selection_local.contains(&index);
-                            row.col(|ui| {
-                                let label = if entry.is_dir() {
-                                    format!("▸ {}", entry.name)
-                                } else {
-                                    format!("  {}", entry.name)
-                                };
-                                let response =
-                                    ui.selectable_label(is_selected, egui::RichText::new(label));
-                                if response.clicked() {
-                                    clicked = Some((index, false));
-                                }
-                                if response.double_clicked() {
-                                    clicked = Some((index, true));
-                                }
-                            });
-                            row.col(|ui| {
-                                ui.label(entry.size_text.as_ref());
-                            });
-                            row.col(|ui| {
-                                ui.label(entry.date_text.as_ref());
-                            });
-                        });
-                    });
-
-                if let Some((index, double)) = clicked {
-                    let modifiers = ui.input(|input| input.modifiers);
-                    if modifiers.ctrl || modifiers.command {
-                        if !selection_local.remove(&index) {
-                            selection_local.insert(index);
-                        }
-                    } else if modifiers.shift {
-                        selection_local.insert(index);
-                    } else {
-                        selection_local.clear();
-                        selection_local.insert(index);
-                    }
-                    if double {
-                        if let Some(entry) = entries.get(index) {
-                            if entry.is_dir() {
-                                open_dir = Some(entry.path.clone());
-                            } else {
-                                self.remote.selection.clone_from(&selection_local);
-                                self.transfer_selection();
-                            }
-                        }
-                    }
-                }
-
-                self.remote.selection = selection_local;
-                if let Some(path) = open_dir {
-                    self.handle.send(Command::ListDir(path));
-                }
-            });
+    fn go_up_remote(&mut self) {
+        if self.connected.is_none() {
+            return;
+        }
+        let parent = self.remote.path.parent();
+        self.remote.loading = true;
+        self.handle.send(Command::ListDir(parent));
     }
 }
 
 impl eframe::App for FileRskApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.drain_events();
-
-        if ui.ctx().input(|input| input.key_pressed(egui::Key::F5)) {
-            if let Some(info) = &self.connected {
-                let _ = info;
-                let path = self.remote.path.clone();
-                self.handle.send(Command::ListDir(path));
-            }
-        }
-
-        if ui.ctx().input(|input| input.key_pressed(egui::Key::Enter)) {
-            if self.remote.selection.is_empty() {
-                self.open_local_selected();
-            } else {
-                self.open_remote_selected();
-            }
-        }
+        self.handle_shortcuts(ui.ctx());
 
         self.draw_top(ui);
         self.draw_status(ui);
-        self.draw_queue(ui);
-        self.draw_panes(ui);
+        if self.show_queue {
+            self.draw_queue(ui);
+        }
+        self.draw_panes(ui, frame);
         self.draw_log(ui);
         self.draw_sites(ui);
-
-        if let Some(error) = self.error.clone() {
-            let mut open = true;
-            egui::Window::new("Erro")
-                .collapsible(false)
-                .open(&mut open)
-                .show(ui, |ui| {
-                    ui.label(egui::RichText::new(error).color(self.theme.error()));
-                    if ui.button("Fechar").clicked() {
-                        self.error = None;
-                    }
-                });
-            if !open {
-                self.error = None;
-            }
-        }
+        self.draw_save_site(ui);
+        self.draw_error(ui);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.handle.shutdown();
     }
+}
+
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "flags de teclas lidas de uma vez do contexto do egui"
+)]
+struct Shortcuts {
+    tab: bool,
+    refresh: bool,
+    enter: bool,
+    escape: bool,
+    select_all: bool,
+    toggle_queue: bool,
+    save_site: bool,
+    up: bool,
+    down: bool,
+    home: bool,
+    end: bool,
+    page_up: bool,
+    page_down: bool,
+    shift: bool,
 }
 
 /// Aplica o tema nos dois slots (claro e escuro) e força o ativo.
@@ -1054,7 +2054,80 @@ fn apply_theme(ctx: &egui::Context, theme: Theme) {
     } else {
         egui::Theme::Light
     });
-    ctx.all_styles_mut(|style| style.spacing = theme.spacing());
+    ctx.all_styles_mut(|style| {
+        style.spacing = theme.spacing();
+        style.animation_time = 0.12;
+        Theme::apply_text_styles(style);
+    });
+}
+
+fn draw_remote_breadcrumbs(ui: &mut egui::Ui, theme: Theme, path: &RemotePath, handle: &AppHandle) {
+    let root = ui
+        .add(
+            egui::Button::new(
+                RichText::new(crate::icons::HOUSE)
+                    .size(14.0)
+                    .color(theme.fg_muted()),
+            )
+            .fill(theme.bg_input())
+            .stroke(Stroke::new(1.0, theme.border()))
+            .corner_radius(CornerRadius::same(Theme::RADIUS_CONTROL))
+            .min_size(egui::vec2(26.0, 26.0)),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("Raiz do servidor");
+    if root.clicked() {
+        handle.send(Command::ListDir(RemotePath::root()));
+    }
+    let mut prefix = String::new();
+    for segment in path.segments() {
+        prefix.push('/');
+        prefix.push_str(segment);
+        ui.label(RichText::new("/").size(11.0).color(theme.fg_dim()));
+        if ui
+            .add(
+                egui::Button::new(RichText::new(segment).size(11.5).color(theme.fg_muted()))
+                    .frame(false),
+            )
+            .clicked()
+        {
+            if let Ok(target) = RemotePath::parse(&prefix) {
+                handle.send(Command::ListDir(target));
+            }
+        }
+    }
+}
+
+fn protocol_label(protocol: filersk_domain::Protocol) -> &'static str {
+    match protocol {
+        filersk_domain::Protocol::Ftp => "FTP",
+        filersk_domain::Protocol::FtpsExplicit => "FTPS explícito",
+        filersk_domain::Protocol::FtpsImplicit => "FTPS implícito",
+    }
+}
+
+fn direction_label(direction: &str) -> &'static str {
+    if direction == "upload" {
+        "Envio"
+    } else {
+        "Download"
+    }
+}
+
+fn items_label(count: usize) -> String {
+    if count == 1 {
+        "1 item".to_owned()
+    } else {
+        format!("{count} itens")
+    }
+}
+
+fn selection_label(count: usize) -> String {
+    if count == 1 {
+        "1 selecionado".to_owned()
+    } else {
+        format!("{count} selecionados")
+    }
 }
 
 fn state_label(state: TransferState) -> &'static str {
@@ -1080,7 +2153,7 @@ fn read_local(path: &Path) -> Vec<LocalEntry> {
         return Vec::new();
     };
 
-    let mut entries: Vec<LocalEntry> = reader
+    let entries: Vec<LocalEntry> = reader
         .filter_map(Result::ok)
         .filter_map(|entry| {
             let metadata = entry.metadata().ok()?;
@@ -1096,6 +2169,8 @@ fn read_local(path: &Path) -> Vec<LocalEntry> {
                 name: Arc::from(name.as_str()),
                 path: entry.path(),
                 is_dir,
+                size,
+                modified,
                 size_text: Arc::from(if is_dir {
                     String::new()
                 } else {
@@ -1106,10 +2181,5 @@ fn read_local(path: &Path) -> Vec<LocalEntry> {
         })
         .collect();
 
-    entries.sort_by(|a, b| {
-        b.is_dir
-            .cmp(&a.is_dir)
-            .then_with(|| natord::compare_ignore_case(&a.name, &b.name))
-    });
     entries
 }
