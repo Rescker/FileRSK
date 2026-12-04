@@ -76,6 +76,35 @@ mod tests {
     }
 
     #[test]
+    fn dark_logo_has_light_wordmark() {
+        // A barra superior escura exige letreiro claro: o "File" em navy sobre fundo escuro
+        // era ilegível (regressão visual real). Só o ícone pode ser escuro.
+        let width = LOGO_SIZE[0];
+        let mut light = 0_usize;
+        let mut dark = 0_usize;
+        for (index, px) in LOGO_DARK_RGBA.chunks_exact(4).enumerate() {
+            let x = index % width;
+            if x < 170 || px[3] < 200 {
+                continue;
+            }
+            let sum = u16::from(px[0]) + u16::from(px[1]) + u16::from(px[2]);
+            if sum > 500 {
+                light += 1;
+            } else if sum < 200 {
+                dark += 1;
+            }
+        }
+        assert!(
+            light > 2_000,
+            "letreiro do logo escuro precisa ser claro (light={light})"
+        );
+        assert!(
+            dark * 20 < light,
+            "letreiro não pode voltar a ser escuro sobre fundo escuro (dark={dark}, light={light})"
+        );
+    }
+
+    #[test]
     fn light_logo_has_dark_text() {
         // O logo claro precisa ter pixels escuros (o texto) além do azul do ícone.
         let dark_pixels = LOGO_LIGHT_RGBA

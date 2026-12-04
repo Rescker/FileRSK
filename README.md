@@ -26,8 +26,8 @@ baixo consumo de memória, startup rápido e transferências paralelas.
 - `assets/` — derivados versionados e embutidos no binário:
   - `icon.ico` — ícone do executável/instalador (16–256 px).
   - `icon-256.rgba` — ícone da janela e da barra de tarefas (`ViewportBuilder::with_icon`).
-  - `logo-512x256.rgba` — logo da barra superior da UI.
-  - `icon.png` / `logo.png` — versões para documentação.
+  - `logo-dark.rgba` / `logo-light.rgba` — logo da barra superior, 557×114, um por tema.
+  - `icon.png` / `logo-dark.png` / `logo-light.png` — versões para documentação.
 
 Os `.rgba` são RGBA crus carregados com `include_bytes!`: sem decoder em runtime e sem I/O de
 disco no startup. Regenerar depois de trocar os originais:
@@ -44,11 +44,27 @@ icon.resize((256, 256), Image.LANCZOS).save(
 )
 open("assets/icon-256.rgba", "wb").write(icon.resize((256, 256), Image.LANCZOS).tobytes())
 
-logo.resize((512, 256), Image.LANCZOS).save("assets/logo.png")
-open("assets/logo-512x256.rgba", "wb").write(
-    logo.resize((512, 256), Image.LANCZOS).tobytes()
-)
+logo = logo.resize((557, 114), Image.LANCZOS)
+logo.save("assets/logo-light.png")
+logo.save("assets/logo-dark.png")
+
+# O letreiro do tema escuro precisa ser claro: recolorir só o texto (x ≥ 170),
+# preservando o ícone azul. Pixel escuro/azulado vira tom claro com a mesma curva.
+dark = logo.copy()
+for x in range(170, dark.width):
+    for y in range(dark.height):
+        r, g, b, a = dark.getpixel((x, y))
+        if a and b - r < 120 and r + g + b < 320:
+            f = 0.82 + 0.18 * min(1.0, (r + g + b) / 320.0)
+            dark.putpixel((x, y), (int(234 * f), int(238 * f), int(245 * f), a))
+
+for name, image in (("logo-light", logo), ("logo-dark", dark)):
+    image.save(f"assets/{name}.png")
+    open(f"assets/{name}.rgba", "wb").write(image.tobytes())
 ```
+
+Os testes de `crates/ui/src/assets.rs` garantem tamanho, transparência dos cantos e contraste do
+letreiro em cada tema.
 
 ## Documentação
 
