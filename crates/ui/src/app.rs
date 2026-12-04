@@ -284,6 +284,9 @@ pub struct FileRskApp {
     local_card_rect: Option<egui::Rect>,
     remote_card_rect: Option<egui::Rect>,
     last_pointer_pos: Option<egui::Pos2>,
+    pending_edits: Vec<PendingEdit>,
+    next_edit_id: u64,
+    edit_watcher: EditWatcher,
     active: PaneKind,
     status: String,
     error: Option<String>,
@@ -299,7 +302,8 @@ impl FileRskApp {
             let ctx = ctx.clone();
             Arc::new(move || ctx.request_repaint())
         };
-        let (handle, events) = AppHandle::spawn(filersk_app::Config::default(), repaint);
+        let (handle, events) =
+            AppHandle::spawn(filersk_app::Config::default(), Arc::clone(&repaint));
 
         let prefs = i18n::load_prefs();
         let theme = if prefs.dark {
@@ -368,6 +372,9 @@ impl FileRskApp {
             local_card_rect: None,
             remote_card_rect: None,
             last_pointer_pos: None,
+            pending_edits: Vec::new(),
+            next_edit_id: 1,
+            edit_watcher: EditWatcher::new(Arc::clone(&repaint)),
             active: PaneKind::Local,
             status: String::new(),
             error: None,
@@ -424,6 +431,8 @@ impl FileRskApp {
                     self.remote.model.clear_selection();
                     self.remote.path = RemotePath::root();
                     self.remote.loading = false;
+                    self.pending_edits.clear();
+                    self.edit_watcher.clear();
                     tr(self.lang, "Desconectado", "Disconnected").clone_into(&mut self.status);
                 }
                 Event::Listing { path, entries } => {
@@ -434,7 +443,10 @@ impl FileRskApp {
                     self.remote.model.set_entries(entries);
                     self.remote.loading = false;
                 }
-                Event::LocalChanged => self.reload_local(),
+                Event::LocalChanged => {
+                    self.reload_local();
+                    self.process_pending_edits();
+                }
                 Event::Queue(rows) => self.queue = rows,
                 Event::Progress {
                     item_id,
@@ -748,6 +760,116 @@ impl FileRskApp {
         }
     }
 
+    fn edit_local_selected(&mut self) {
+        let Some(entry) = self.local.model.iter_selected().next() else {
+            return;
+        };
+        if entry.is_dir {
+            self.navigate_local(entry.path.clone());
+            return;
+        }
+        if let Err(error) = open_with_system(&entry.path) {
+            self.error = Some(error);
+        }
+    }
+
+    fn edit_remote_selected(&mut self) {
+        if self.connected.is_none() {
+            return;
+        }
+        let Some(entry) = self.remote.model.iter_selected().next() else {
+            return;
+        };
+        if entry.is_dir() {
+            self.remote.loading = true;
+            self.handle.send(Command::ListDir(entry.path.clone()));
+            return;
+        }
+        let name = entry.name().to_owned();
+        if let Err(reason) = validate_entry_name(&name, true, self.lang) {
+            self.error = Some(reason.to_owned());
+            return;
+        }
+        let edit_id = self.next_edit_id;
+        self.next_edit_id = self.next_edit_id.wrapping_add(1);
+        let temp_dir = std::env::temp_dir()
+            .join("filersk-edit")
+            .join(format!("s-{edit_id}"));
+        if let Err(error) = std::fs::create_dir_all(&temp_dir) {
+            self.error = Some(format!("Falha ao preparar pasta temporária: {error}"));
+            return;
+        }
+        let local_path = temp_dir.join(&name);
+        let remote_dir = entry.path.parent();
+        self.pending_edits.push(PendingEdit {
+            local_path,
+            remote_dir,
+        });
+        self.status = match self.lang {
+            Lang::PtBr => format!("Baixando {name} para edição…"),
+            Lang::En => format!("Downloading {name} for editing…"),
+        };
+        self.handle.send(Command::Download {
+            remote: vec![entry.path.clone()],
+            local_dir: temp_dir,
+        });
+    }
+
+    fn process_pending_edits(&mut self) {
+        let mut remaining = Vec::with_capacity(self.pending_edits.len());
+        let pending = std::mem::take(&mut self.pending_edits);
+        for item in pending {
+            if item.local_path.exists() {
+                if let Err(error) = open_with_system(&item.local_path) {
+                    self.error = Some(error);
+                } else {
+                    let mtime = std::fs::metadata(&item.local_path)
+                        .and_then(|m| m.modified())
+                        .ok();
+                    self.edit_watcher.watch(WatchedEdit {
+                        local_path: item.local_path.clone(),
+                        remote_dir: item.remote_dir,
+                        last_mtime: mtime,
+                    });
+                    let name = item
+                        .local_path
+                        .file_name()
+                        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                    self.status = match self.lang {
+                        Lang::PtBr => {
+                            format!("Editando {name} — alterações salvas serão reenviadas")
+                        }
+                        Lang::En => format!("Editing {name} — saved changes will auto-upload"),
+                    };
+                }
+            } else {
+                remaining.push(item);
+            }
+        }
+        self.pending_edits = remaining;
+    }
+
+    fn poll_edit_watcher(&mut self) {
+        let changed = self.edit_watcher.poll();
+        if changed.is_empty() || self.connected.is_none() {
+            return;
+        }
+        for item in changed {
+            let name = item
+                .local_path
+                .file_name()
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            self.status = match self.lang {
+                Lang::PtBr => format!("Reenviando arquivo editado: {name}…"),
+                Lang::En => format!("Re-uploading edited file: {name}…"),
+            };
+            self.handle.send(Command::Upload {
+                local: vec![item.local_path],
+                remote_dir: item.remote_dir,
+            });
+        }
+    }
+
     fn handle_local_event(&mut self, ctx: &egui::Context, event: TableEvent) {
         self.active = PaneKind::Local;
         match event {
@@ -772,6 +894,7 @@ impl FileRskApp {
                 }
                 match command {
                     TableCommand::Open => self.open_local_selected(),
+                    TableCommand::Edit => self.edit_local_selected(),
                     TableCommand::Transfer => self.upload_selection(),
                     TableCommand::Cut => self.cut_selection(),
                     TableCommand::Paste => self.paste_clipboard(),
@@ -816,6 +939,7 @@ impl FileRskApp {
                 }
                 match command {
                     TableCommand::Open => self.open_remote_selected(),
+                    TableCommand::Edit => self.edit_remote_selected(),
                     TableCommand::Transfer => self.transfer_selection(),
                     TableCommand::Cut => self.cut_selection(),
                     TableCommand::Paste => self.paste_clipboard(),
@@ -4285,6 +4409,7 @@ impl eframe::App for FileRskApp {
         self.step_theme_fade(ui.ctx());
         self.file_icons.poll(ui.ctx());
         self.drain_events();
+        self.poll_edit_watcher();
         self.handle_shortcuts(ui.ctx());
 
         self.draw_update_banner(ui);
@@ -4642,6 +4767,91 @@ fn state_label(lang: Lang, state: TransferState) -> &'static str {
         TransferState::Cancelled => tr(lang, "Cancelado", "Cancelled"),
         TransferState::Skipped => tr(lang, "Pulado", "Skipped"),
     }
+}
+
+struct PendingEdit {
+    local_path: PathBuf,
+    remote_dir: RemotePath,
+}
+
+#[derive(Clone)]
+struct WatchedEdit {
+    local_path: PathBuf,
+    remote_dir: RemotePath,
+    last_mtime: Option<std::time::SystemTime>,
+}
+
+enum WatchMsg {
+    Add(WatchedEdit),
+    Clear,
+}
+
+struct EditWatcher {
+    cmd_tx: std::sync::mpsc::SyncSender<WatchMsg>,
+    changed_rx: std::sync::mpsc::Receiver<WatchedEdit>,
+}
+
+impl EditWatcher {
+    fn new(repaint: Arc<dyn Fn() + Send + Sync>) -> Self {
+        let (cmd_tx, cmd_rx) = std::sync::mpsc::sync_channel::<WatchMsg>(64);
+        let (changed_tx, changed_rx) = std::sync::mpsc::channel::<WatchedEdit>();
+        let _ = std::thread::Builder::new()
+            .name("filersk-edit-watch".to_owned())
+            .spawn(move || {
+                let mut watched: Vec<WatchedEdit> = Vec::new();
+                loop {
+                    while let Ok(msg) = cmd_rx.try_recv() {
+                        match msg {
+                            WatchMsg::Add(item) => {
+                                watched.retain(|w| w.local_path != item.local_path);
+                                watched.push(item);
+                            }
+                            WatchMsg::Clear => watched.clear(),
+                        }
+                    }
+                    let mut any_changed = false;
+                    for item in &mut watched {
+                        if let Ok(meta) = std::fs::metadata(&item.local_path)
+                            && let Ok(mtime) = meta.modified()
+                            && item.last_mtime.is_none_or(|prev| mtime > prev)
+                        {
+                            item.last_mtime = Some(mtime);
+                            let _ = changed_tx.send(item.clone());
+                            any_changed = true;
+                        }
+                    }
+                    if any_changed {
+                        (repaint)();
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                }
+            });
+        Self { cmd_tx, changed_rx }
+    }
+
+    fn watch(&self, item: WatchedEdit) {
+        let _ = self.cmd_tx.try_send(WatchMsg::Add(item));
+    }
+
+    fn clear(&self) {
+        let _ = self.cmd_tx.try_send(WatchMsg::Clear);
+    }
+
+    fn poll(&self) -> Vec<WatchedEdit> {
+        let mut out = Vec::new();
+        while let Ok(item) = self.changed_rx.try_recv() {
+            out.push(item);
+        }
+        out
+    }
+}
+
+fn open_with_system(path: &Path) -> Result<(), String> {
+    std::process::Command::new("explorer.exe")
+        .arg(path)
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| format!("Falha ao abrir arquivo: {error}"))
 }
 
 fn read_local(path: &Path) -> Vec<LocalEntry> {

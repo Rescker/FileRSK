@@ -603,6 +603,7 @@ pub enum TableEdit<'a> {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum TableCommand {
     Open,
+    Edit,
     Transfer,
     Cut,
     Paste,
@@ -950,6 +951,17 @@ pub fn draw_table<E: DirRow>(
                             event = Some(TableEvent::Command {
                                 view,
                                 command: TableCommand::Open,
+                            });
+                            ui.close();
+                        }
+                        if !entry.is_dir()
+                            && ui
+                                .button(tr(lang, "Abrir / Editar", "Open / Edit"))
+                                .clicked()
+                        {
+                            event = Some(TableEvent::Command {
+                                view,
+                                command: TableCommand::Edit,
                             });
                             ui.close();
                         }
