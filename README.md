@@ -71,4 +71,4 @@ Este projeto foi desenvolvido com auxílio de Inteligência Artificial utilizand
 
 ## Licença
 
-Distribuído sob licença dupla [**MIT**](LICENSE-MIT) ou [**Apache-2.0**](LICENSE-APACHE) (à sua escolha).
+Distribuído sob licença dupla [**MIT**](LICENSE-MIT) ou [**Apache-2.0**](LICENSE-APACHE).
