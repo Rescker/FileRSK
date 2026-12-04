@@ -571,10 +571,29 @@ impl Engine {
     /// Pausa ou retoma o processamento da fila inteira.
     pub fn set_queue_running(&self, running: bool) {
         self.shared.queue_running.store(running, Ordering::Relaxed);
-        self.emit(EngineEvent::QueueChanged);
         if running {
+            if let Ok(items) = tokio::task::block_in_place(|| self.shared.store.items()) {
+                for mut item in items {
+                    if item.state == TransferState::Paused {
+                        item.state = TransferState::Queued;
+                        item.updated_at = now();
+                        if self.shared.store.update_item(&item).is_ok() {
+                            self.emit_state(&item);
+                        }
+                    }
+                }
+            }
             self.shared.notify.notify_waiters();
+        } else {
+            let active_ids: Vec<ItemId> = {
+                let cancels = self.shared.cancels.lock();
+                cancels.keys().copied().collect()
+            };
+            for id in active_ids {
+                self.cancel(id, true);
+            }
         }
+        self.emit(EngineEvent::QueueChanged);
     }
 
     /// Indica se a fila está processando.

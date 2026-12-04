@@ -5,8 +5,8 @@ use std::sync::mpsc::{self, Sender};
 use std::thread;
 
 use filersk_domain::{
-    AttemptId, BatchId, Direction, ItemId, Priority, Protocol, QueueItem, RecentConnection, Site,
-    SiteId, TlsMode, TransferMode, TransferState,
+    AttemptId, BatchId, Direction, HistoryEntry, ItemId, Priority, Protocol, QueueItem,
+    RecentConnection, Site, SiteId, TlsMode, TransferMode, TransferState,
 };
 use rusqlite::{Connection, params};
 use tracing::{debug, info};
@@ -323,6 +323,69 @@ impl Store {
         }
         Ok(changed)
     }
+
+    /// Arquiva transferências concluídas da sessão anterior no histórico e limpa a fila.
+    pub fn archive_session_queue(&mut self) -> Result<usize> {
+        let archived = self.connection.execute(
+            "INSERT OR IGNORE INTO transfer_history
+             (id, direction, local_path, remote_path, size_bytes, state, finished_at)
+             SELECT id, direction, local_path, remote_path, size_bytes, state, updated_at
+             FROM queue_items
+             WHERE state IN ('completed', 'failed', 'cancelled', 'skipped')",
+            [],
+        )?;
+        self.connection.execute("DELETE FROM queue_items", [])?;
+        Ok(archived)
+    }
+
+    /// Registra (ou atualiza) uma transferência no histórico persistente.
+    pub fn record_history(&mut self, item: &QueueItem) -> Result<()> {
+        self.connection.execute(
+            "INSERT OR REPLACE INTO transfer_history
+             (id, direction, local_path, remote_path, size_bytes, state, finished_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                item.id.to_string(),
+                item.direction.as_str(),
+                item.local_path,
+                item.remote_path,
+                item.size_bytes.map(to_i64),
+                item.state.as_str(),
+                item.updated_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Lista o histórico de transferências mais recentes.
+    pub fn history(&self, limit: usize) -> Result<Vec<HistoryEntry>> {
+        let mut statement = self.connection.prepare(
+            "SELECT id, direction, local_path, remote_path, size_bytes, state, finished_at
+             FROM transfer_history
+             ORDER BY finished_at DESC
+             LIMIT ?1",
+        )?;
+        let rows = statement.query_map(params![to_i64(limit as u64)], |row| {
+            Ok(HistoryEntry {
+                id: ItemId::from_uuid(parse_uuid(&row.get::<_, String>(0)?)?),
+                direction: Direction::parse(&row.get::<_, String>(1)?).unwrap_or(Direction::Upload),
+                local_path: row.get(2)?,
+                remote_path: row.get(3)?,
+                size_bytes: row.get::<_, Option<i64>>(4)?.map(|v| v as u64),
+                state: TransferState::parse(&row.get::<_, String>(5)?)
+                    .unwrap_or(TransferState::Completed),
+                finished_at: row.get(6)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Limpa todo o histórico de transferências.
+    pub fn clear_history(&mut self) -> Result<()> {
+        self.connection
+            .execute("DELETE FROM transfer_history", [])?;
+        Ok(())
+    }
 }
 
 /// Handle seguro para envio entre threads: todas as operações rodam na thread do banco.
@@ -343,6 +406,10 @@ enum Job {
     RemoveItem(ItemId, mpsc::Sender<Result<()>>),
     Items(mpsc::Sender<Result<Vec<QueueItem>>>),
     Recover(mpsc::Sender<Result<usize>>),
+    ArchiveSessionQueue(mpsc::Sender<Result<usize>>),
+    RecordHistory(QueueItem, mpsc::Sender<Result<()>>),
+    History(usize, mpsc::Sender<Result<Vec<HistoryEntry>>>),
+    ClearHistory(mpsc::Sender<Result<()>>),
 }
 
 impl StoreHandle {
@@ -399,6 +466,18 @@ impl StoreHandle {
                         }
                         Job::Recover(reply) => {
                             let _ = reply.send(store.recover());
+                        }
+                        Job::ArchiveSessionQueue(reply) => {
+                            let _ = reply.send(store.archive_session_queue());
+                        }
+                        Job::RecordHistory(item, reply) => {
+                            let _ = reply.send(store.record_history(&item));
+                        }
+                        Job::History(limit, reply) => {
+                            let _ = reply.send(store.history(limit));
+                        }
+                        Job::ClearHistory(reply) => {
+                            let _ = reply.send(store.clear_history());
                         }
                     }
                 }
@@ -461,6 +540,22 @@ impl StoreHandle {
 
     pub fn recover(&self) -> Result<usize> {
         self.call(Job::Recover)
+    }
+
+    pub fn archive_session_queue(&self) -> Result<usize> {
+        self.call(Job::ArchiveSessionQueue)
+    }
+
+    pub fn record_history(&self, item: &QueueItem) -> Result<()> {
+        self.call(|reply| Job::RecordHistory(item.clone(), reply))
+    }
+
+    pub fn history(&self, limit: usize) -> Result<Vec<HistoryEntry>> {
+        self.call(|reply| Job::History(limit, reply))
+    }
+
+    pub fn clear_history(&self) -> Result<()> {
+        self.call(Job::ClearHistory)
     }
 }
 
@@ -655,5 +750,30 @@ mod tests {
 
         store.remove_site(site.id).expect("remove");
         assert!(store.items().expect("lê").is_empty());
+    }
+
+    #[test]
+    fn archive_session_queue_clears_queue_and_preserves_history() {
+        let mut store = Store::in_memory().expect("memória");
+        let site = Site::new("s", Protocol::Ftp, "h").expect("válido");
+        store.upsert_site(&site).expect("grava");
+
+        let mut done = sample_item(site.id, 0);
+        done.state = TransferState::Completed;
+        let mut pending = sample_item(site.id, 1);
+        pending.state = TransferState::Queued;
+        let mut items = vec![done.clone(), pending];
+        store.enqueue(&mut items).expect("enfileira");
+
+        let archived = store.archive_session_queue().expect("arquiva");
+        assert_eq!(archived, 1);
+        assert!(store.items().expect("lê fila").is_empty());
+
+        let history = store.history(50).expect("lê histórico");
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].id, done.id);
+
+        store.clear_history().expect("limpa");
+        assert_eq!(store.history(50).expect("lê histórico").len(), 0);
     }
 }

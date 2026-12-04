@@ -6,7 +6,10 @@ use std::sync::Arc;
 
 use eframe::egui::{self, Align, CornerRadius, Layout, Margin, RichText, Sense, Stroke};
 use filersk_app::{AppHandle, Command, Event, LogLevel, QueueRow};
-use filersk_domain::{Entry, ItemId, RecentConnection, RemotePath, Site, SiteId, TransferState};
+use filersk_domain::{
+    Direction, Entry, HistoryEntry, ItemId, RecentConnection, RemotePath, Site, SiteId,
+    TransferState,
+};
 
 use crate::assets;
 use crate::dirview::{
@@ -249,6 +252,7 @@ pub struct FileRskApp {
     local: LocalPane,
     remote: RemotePane,
     queue: Vec<QueueRow>,
+    history: Vec<HistoryEntry>,
     sites: Vec<Site>,
     recents: Vec<RecentConnection>,
     connected: Option<ConnectedInfo>,
@@ -256,6 +260,7 @@ pub struct FileRskApp {
     log_filter: LogFilter,
     form: ConnectForm,
     show_log: bool,
+    show_history: bool,
     show_sites: bool,
     show_settings: bool,
     show_queue: bool,
@@ -331,6 +336,7 @@ impl FileRskApp {
                 loading: false,
             },
             queue: Vec::new(),
+            history: Vec::new(),
             sites: Vec::new(),
             recents: Vec::new(),
             connected: None,
@@ -338,6 +344,7 @@ impl FileRskApp {
             log_filter: LogFilter::All,
             form: ConnectForm::default(),
             show_log: false,
+            show_history: false,
             show_sites: false,
             show_settings: false,
             show_queue: true,
@@ -444,6 +451,7 @@ impl FileRskApp {
                 Event::Log { level, message } => self.push_log(level, message),
                 Event::Sites(sites) => self.sites = sites,
                 Event::Recents(recents) => self.recents = recents,
+                Event::History(history) => self.history = history,
                 Event::UpdateAvailable { version, url } => {
                     if self.ignored_version.as_deref() != Some(&version) {
                         self.update_banner = Some(UpdateBanner {
@@ -837,6 +845,7 @@ impl FileRskApp {
             || self.properties_dialog.is_some()
             || self.show_save_site
             || self.show_settings
+            || self.show_history
             || self.error.is_some()
     }
 
@@ -1354,6 +1363,19 @@ impl FileRskApp {
                         widgets::badge(ui, theme.accent(), &self.queue.len().to_string());
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let history_label = if self.history.is_empty() {
+                            tr(lang, "Histórico", "History").to_owned()
+                        } else {
+                            format!(
+                                "{} ({})",
+                                tr(lang, "Histórico", "History"),
+                                self.history.len()
+                            )
+                        };
+                        if widgets::ghost_button(ui, &history_label).clicked() {
+                            self.show_history = true;
+                            self.handle.send(Command::LoadHistory);
+                        }
                         if widgets::ghost_button(
                             ui,
                             tr(lang, "Limpar concluídos", "Clear completed"),
@@ -1362,9 +1384,18 @@ impl FileRskApp {
                         {
                             self.handle.send(Command::ClearFinished);
                         }
+                        let has_running_or_queued = self.queue.iter().any(|item| {
+                            matches!(item.state, TransferState::Running | TransferState::Queued)
+                        });
+                        let has_paused = self
+                            .queue
+                            .iter()
+                            .any(|item| item.state == TransferState::Paused);
+                        let effective_running =
+                            self.queue_running && (!has_paused || has_running_or_queued);
                         if widgets::ghost_button(
                             ui,
-                            if self.queue_running {
+                            if effective_running {
                                 tr(lang, "Pausar", "Pause")
                             } else {
                                 tr(lang, "Retomar", "Resume")
@@ -1372,7 +1403,7 @@ impl FileRskApp {
                         )
                         .clicked()
                         {
-                            self.queue_running = !self.queue_running;
+                            self.queue_running = !effective_running;
                             self.handle
                                 .send(Command::SetQueueRunning(self.queue_running));
                         }
@@ -1648,6 +1679,82 @@ impl FileRskApp {
         if clear {
             self.logs.clear();
         }
+    }
+
+    fn draw_history(&mut self, ui: &mut egui::Ui) {
+        if !self.show_history {
+            return;
+        }
+        let theme = self.theme;
+        let lang = self.lang;
+        let mut open = true;
+        let mut close_clicked = false;
+        let mut clear = false;
+        egui::Window::new(tr(lang, "Histórico de transferências", "Transfer history"))
+            .open(&mut open)
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(ui.ctx().content_rect().center())
+            .default_size([720.0, 400.0])
+            .show(ui.ctx(), |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(tr(
+                            lang,
+                            "Transferências realizadas em sessões anteriores e nesta sessão",
+                            "Transfers from previous sessions and this session",
+                        ))
+                        .size(11.5)
+                        .color(theme.fg_muted()),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if !self.history.is_empty()
+                            && widgets::ghost_button(
+                                ui,
+                                tr(lang, "Limpar histórico", "Clear history"),
+                            )
+                            .clicked()
+                        {
+                            clear = true;
+                        }
+                    });
+                });
+                ui.separator();
+
+                if self.history.is_empty() {
+                    ui.add_space(24.0);
+                    ui.vertical_centered(|ui| {
+                        ui.label(
+                            RichText::new(tr(
+                                lang,
+                                "Nenhuma transferência no histórico",
+                                "No transfers in history",
+                            ))
+                            .size(12.5)
+                            .color(theme.fg_dim()),
+                        );
+                    });
+                } else {
+                    egui::ScrollArea::vertical()
+                        .max_height(290.0)
+                        .show(ui, |ui| {
+                            for entry in &self.history {
+                                draw_history_row(ui, theme, lang, entry);
+                                ui.add_space(2.0);
+                            }
+                        });
+                }
+                ui.add_space(6.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if widgets::outline_button(ui, theme, tr(lang, "Fechar", "Close")).clicked() {
+                        close_clicked = true;
+                    }
+                });
+            });
+
+        if clear {
+            self.handle.send(Command::ClearHistory);
+        }
+        self.show_history = open && !close_clicked;
     }
 
     fn recents_footer(&self, ui: &mut egui::Ui, clear: &mut bool) {
@@ -4188,6 +4295,7 @@ impl eframe::App for FileRskApp {
         }
         self.draw_panes(ui, frame);
         self.draw_log(ui);
+        self.draw_history(ui);
         self.draw_sites(ui);
         self.draw_settings_dialog(ui);
         self.draw_save_site(ui);
@@ -4373,6 +4481,45 @@ fn protocol_label(lang: Lang, protocol: filersk_domain::Protocol) -> &'static st
         filersk_domain::Protocol::FtpsExplicit => tr(lang, "FTPS explícito", "FTPS explicit"),
         filersk_domain::Protocol::FtpsImplicit => tr(lang, "FTPS implícito", "FTPS implicit"),
     }
+}
+
+fn draw_history_row(ui: &mut egui::Ui, theme: Theme, lang: Lang, entry: &HistoryEntry) {
+    let file_name = std::path::Path::new(&entry.local_path)
+        .file_name()
+        .map_or_else(
+            || entry.remote_path.clone(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+    let dir_label = match entry.direction {
+        Direction::Upload => tr(lang, "Envio", "Upload"),
+        Direction::Download => tr(lang, "Download", "Download"),
+    };
+    let size_text = entry
+        .size_bytes
+        .map_or_else(|| "—".to_owned(), filersk_domain::entry::format_size);
+    let date_text = filersk_domain::entry::format_timestamp(Some(entry.finished_at));
+
+    ui.horizontal(|ui| {
+        widgets::badge(
+            ui,
+            widgets::state_color(theme, entry.state),
+            state_label(lang, entry.state),
+        );
+        ui.label(RichText::new(dir_label).size(11.0).color(theme.fg_muted()));
+        ui.add(
+            egui::Label::new(
+                RichText::new(&file_name)
+                    .size(12.0)
+                    .color(theme.fg_primary()),
+            )
+            .truncate(),
+        )
+        .on_hover_text(&entry.remote_path);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.label(RichText::new(date_text).size(11.0).color(theme.fg_dim()));
+            ui.label(RichText::new(size_text).size(11.0).color(theme.fg_muted()));
+        });
+    });
 }
 
 fn draw_queue_progress(ui: &mut egui::Ui, theme: Theme, item: &filersk_app::QueueRow) {

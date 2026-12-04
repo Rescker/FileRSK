@@ -205,6 +205,18 @@ pub struct QueueItem {
     pub updated_at: i64,
 }
 
+/// Registro histórico de transferência encerrada, exibido sob demanda fora da fila da sessão.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct HistoryEntry {
+    pub id: ItemId,
+    pub direction: Direction,
+    pub local_path: String,
+    pub remote_path: String,
+    pub size_bytes: Option<u64>,
+    pub state: TransferState,
+    pub finished_at: i64,
+}
+
 impl QueueItem {
     /// Progresso entre 0 e 1; `None` quando o tamanho é desconhecido.
     #[must_use]

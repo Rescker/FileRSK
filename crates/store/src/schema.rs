@@ -7,7 +7,7 @@ use rusqlite::Connection;
 use crate::error::{Result, StoreError};
 
 /// Versão de schema esperada pelo binário.
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 const MIGRATION_V1: &str = r"
 CREATE TABLE IF NOT EXISTS sites (
@@ -81,6 +81,22 @@ CREATE INDEX IF NOT EXISTS idx_recent_used
     ON recent_connections(last_used_at DESC);
 ";
 
+/// Histórico persistente de transferências concluídas entre sessões.
+const MIGRATION_V3: &str = r"
+CREATE TABLE IF NOT EXISTS transfer_history (
+    id          TEXT PRIMARY KEY,
+    direction   TEXT NOT NULL,
+    local_path  TEXT NOT NULL,
+    remote_path TEXT NOT NULL,
+    size_bytes  INTEGER,
+    state       TEXT NOT NULL,
+    finished_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_history_finished
+    ON transfer_history(finished_at DESC);
+";
+
 /// Aplica as migrações pendentes e devolve a versão resultante.
 pub fn migrate(connection: &Connection) -> Result<i64> {
     connection.pragma_update(None, "journal_mode", "WAL")?;
@@ -129,6 +145,21 @@ pub fn migrate(connection: &Connection) -> Result<i64> {
         version = 2;
     }
 
+    if version < 3 {
+        connection.execute_batch("BEGIN IMMEDIATE;")?;
+        let result = connection
+            .execute_batch(MIGRATION_V3)
+            .and_then(|()| connection.pragma_update(None, "user_version", 3));
+        match result {
+            Ok(()) => connection.execute_batch("COMMIT;")?,
+            Err(error) => {
+                let _ = connection.execute_batch("ROLLBACK;");
+                return Err(error.into());
+            }
+        }
+        version = 3;
+    }
+
     Ok(version)
 }
 
@@ -164,8 +195,8 @@ mod tests {
     #[test]
     fn migration_is_idempotent() {
         let connection = memory();
-        assert_eq!(migrate(&connection).expect("migra"), 2);
-        assert_eq!(migrate(&connection).expect("migra de novo"), 2);
+        assert_eq!(migrate(&connection).expect("migra"), SCHEMA_VERSION);
+        assert_eq!(migrate(&connection).expect("migra de novo"), SCHEMA_VERSION);
     }
 
     #[test]
@@ -176,7 +207,7 @@ mod tests {
             .pragma_update(None, "user_version", 1)
             .expect("versão v1");
 
-        assert_eq!(migrate(&connection).expect("migra"), 2);
+        assert_eq!(migrate(&connection).expect("migra"), SCHEMA_VERSION);
         let rows: i64 = connection
             .query_row("SELECT count(*) FROM recent_connections", [], |row| {
                 row.get(0)

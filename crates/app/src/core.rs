@@ -180,9 +180,13 @@ async fn run(
         last_entries: Vec::new(),
     };
 
+    if let Err(error) = core.store.archive_session_queue() {
+        warn!(%error, "falha ao arquivar fila da sessão anterior");
+    }
     core.reload_queue();
     core.emit_sites();
     core.emit_recents();
+    core.emit_history();
 
     {
         let events_tx = core.events.clone();
@@ -267,7 +271,10 @@ impl Core {
                 self.emit_queue();
             }
             Command::ClearFinished => self.clear_finished(),
-            Command::SetQueueRunning(running) => self.engine.set_queue_running(running),
+            Command::SetQueueRunning(running) => {
+                self.engine.set_queue_running(running);
+                self.reload_queue();
+            }
             Command::SetMaxConcurrent(limit) => self.engine.set_max_concurrent(limit),
             Command::LoadSites => self.emit_sites(),
             Command::SaveSite { site, password } => self.save_site(site, password),
@@ -278,6 +285,13 @@ impl Core {
                     self.emit(Event::Error(error.to_string()));
                 }
                 self.emit_recents();
+            }
+            Command::LoadHistory => self.emit_history(),
+            Command::ClearHistory => {
+                if let Err(error) = self.store.clear_history() {
+                    self.emit(Event::Error(error.to_string()));
+                }
+                self.emit_history();
             }
             Command::Shutdown => {}
         }
@@ -691,6 +705,13 @@ impl Core {
         }
     }
 
+    fn emit_history(&self) {
+        match self.store.history(200) {
+            Ok(history) => self.emit(Event::History(history)),
+            Err(error) => self.emit(Event::Error(error.to_string())),
+        }
+    }
+
     fn reload_queue(&mut self) {
         match self.store.items() {
             Ok(items) => {
@@ -736,6 +757,16 @@ impl Core {
                     self.reload_queue();
                 }
                 self.emit_queue();
+
+                if state.is_terminal()
+                    && let Some(item) = self.find_item(item_id)
+                {
+                    if let Err(error) = self.store.record_history(&item) {
+                        warn!(%error, "falha ao gravar histórico da transferência");
+                    } else {
+                        self.emit_history();
+                    }
+                }
 
                 if let Some(remote_path) = completed_upload_path
                     && let Some(browser) = &self.browser
