@@ -130,4 +130,11 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
+          body: |
+            **FileRSK** — cliente **FTP / FTPS / SFTP** desktop leve e rápido, escrito em Rust, com painel duplo local/remoto, fila por sessão, histórico persistente e credenciais protegidas no cofre do sistema.
+
+            ### Disponível para Windows e Linux
+            - **Windows (`x64`):** `FileRSK-Setup-*.exe` *(instalador por usuário)* ou `filersk.exe` *(portátil)*
+            - **Linux (`x86_64`):** `filersk-linux-x86_64.tar.gz` *(binário único)*
+            - **Integridade:** `SHA256SUMS.txt`
           files: dist/*
