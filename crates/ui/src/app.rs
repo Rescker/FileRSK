@@ -278,6 +278,7 @@ pub struct FileRskApp {
     remote_hovered_dir: Option<usize>,
     local_card_rect: Option<egui::Rect>,
     remote_card_rect: Option<egui::Rect>,
+    last_pointer_pos: Option<egui::Pos2>,
     active: PaneKind,
     status: String,
     error: Option<String>,
@@ -359,6 +360,7 @@ impl FileRskApp {
             remote_hovered_dir: None,
             local_card_rect: None,
             remote_card_rect: None,
+            last_pointer_pos: None,
             active: PaneKind::Local,
             status: String::new(),
             error: None,
@@ -3562,12 +3564,14 @@ impl FileRskApp {
 
     fn handle_drag_and_drop(&mut self, ctx: &egui::Context) {
         let pointer_pos = ctx.input(|i| i.pointer.hover_pos().or_else(|| i.pointer.interact_pos()));
+        if pointer_pos.is_some() {
+            self.last_pointer_pos = pointer_pos;
+        }
+        let effective_pos = pointer_pos.or(self.last_pointer_pos);
         let hovered_os = ctx.input(|i| !i.raw.hovered_files.is_empty());
 
-        if (self.drag_payload.is_some() || hovered_os)
-            && let Some(pos) = pointer_pos
-        {
-            self.paint_drop_target_border(ctx, pos);
+        if self.drag_payload.is_some() || hovered_os {
+            self.paint_drop_target_border(ctx, effective_pos, hovered_os);
         }
 
         if let Some(payload) = self.drag_payload.clone() {
@@ -3577,7 +3581,7 @@ impl FileRskApp {
             let released = ctx.input(|i| i.pointer.any_released());
             if released {
                 self.drag_payload = None;
-                if let Some(pos) = pointer_pos {
+                if let Some(pos) = effective_pos {
                     self.complete_internal_drop(pos, payload);
                 }
             }
@@ -3590,27 +3594,37 @@ impl FileRskApp {
                 .map(|file| file.path().to_path_buf())
                 .collect()
         });
-        if !dropped.is_empty()
-            && let Some(pos) = pointer_pos
-        {
-            self.complete_os_drop(pos, dropped);
+        if !dropped.is_empty() {
+            self.complete_os_drop(effective_pos, dropped);
         }
     }
 
-    fn paint_drop_target_border(&self, ctx: &egui::Context, pos: egui::Pos2) {
+    fn paint_drop_target_border(
+        &self,
+        ctx: &egui::Context,
+        pos: Option<egui::Pos2>,
+        hovered_os: bool,
+    ) {
         let theme = self.theme;
         let painter = ctx.layer_painter(egui::LayerId::new(
             egui::Order::Foreground,
             egui::Id::NULL.with("dnd_pane_highlight"),
         ));
-        let target_rect =
+        let target_rect = if let Some(pos) = pos {
             if self.remote_card_rect.is_some_and(|r| r.contains(pos)) && self.connected.is_some() {
                 self.remote_card_rect
             } else if self.local_card_rect.is_some_and(|r| r.contains(pos)) {
                 self.local_card_rect
+            } else if hovered_os && self.connected.is_some() {
+                self.remote_card_rect
             } else {
                 None
-            };
+            }
+        } else if hovered_os && self.connected.is_some() {
+            self.remote_card_rect
+        } else {
+            None
+        };
         if let Some(rect) = target_rect {
             painter.rect_stroke(
                 rect,
@@ -3780,22 +3794,35 @@ impl FileRskApp {
         }
     }
 
-    fn complete_os_drop(&mut self, pos: egui::Pos2, paths: Vec<PathBuf>) {
+    fn complete_os_drop(&mut self, pos: Option<egui::Pos2>, paths: Vec<PathBuf>) {
         if paths.is_empty() {
             return;
         }
-        let over_remote = self.remote_card_rect.is_some_and(|r| r.contains(pos));
-        let over_local = self.local_card_rect.is_some_and(|r| r.contains(pos));
+        let over_remote = pos.is_some_and(|p| self.remote_card_rect.is_some_and(|r| r.contains(p)));
+        let over_local = pos.is_some_and(|p| self.local_card_rect.is_some_and(|r| r.contains(p)));
 
-        if over_remote && self.connected.is_some() {
+        if over_remote || (!over_local && self.connected.is_some()) {
+            if self.connected.is_none() {
+                tr(
+                    self.lang,
+                    "Conecte-se a um servidor para enviar arquivos.",
+                    "Connect to a server to upload files.",
+                )
+                .clone_into(&mut self.status);
+                return;
+            }
             let target_dir = self
                 .remote_hovered_dir
                 .and_then(|view| self.remote.model.row(view))
                 .map_or_else(|| self.remote.path.clone(), |(_, e)| e.path.clone());
             let files: Vec<PathBuf> = paths.into_iter().filter(|p| !p.is_dir()).collect();
             if files.is_empty() {
-                "Envio de pastas inteiras ainda não suportado; arraste arquivos."
-                    .clone_into(&mut self.status);
+                tr(
+                    self.lang,
+                    "Envio de pastas inteiras ainda não suportado; arraste arquivos.",
+                    "Uploading entire folders is not supported yet; drag files.",
+                )
+                .clone_into(&mut self.status);
                 return;
             }
             self.handle.send(Command::Upload {
