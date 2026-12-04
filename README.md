@@ -8,7 +8,7 @@
 
 # FileRSK v1.1.0
 
-**Cliente FTP/FTPS desktop para Windows, escrito em Rust.**  
+**Cliente FTP/FTPS/SFTP desktop para Windows, escrito em Rust.**  
 Painel duplo local/remoto, fila de transferências persistente e baixo consumo de memória.
 
 [![CI](https://github.com/Rescker/FileRSK/actions/workflows/ci.yml/badge.svg)](https://github.com/Rescker/FileRSK/actions/workflows/ci.yml)
@@ -34,8 +34,8 @@ Baixe a versão mais recente na página de [**Releases**](https://github.com/Res
 ## Recursos
 
 - **Painel duplo Local / Remoto** com ordenação natural, busca rápida por digitação e tabelas virtualizadas.
-- **FTP, FTPS explícito e FTPS implícito** via `rustls` + `rustls-platform-verifier` (store do Windows).
-- **Fila de transferências persistente** em SQLite (WAL) com pausa, retomada, cancelamento e recuperação após falha.
+- **FTP, FTPS explícito/implícito e SFTP (SSH)** via `rustls` + `rustls-platform-verifier` (store do Windows) e `russh` + `russh-sftp` (`ring`, sem OpenSSL).
+- **Fila por sessão com histórico persistente** em SQLite (WAL), pausa, retomada e cancelamento individual ou global.
 - **Segurança:** credenciais salvas apenas no **Windows Credential Manager** (`keyring`), nunca em texto claro.
 - **Operações estilo Windows Explorer:** renomear (`F2`), criar pasta/arquivo inline, excluir (`Del`), recortar/colar (`Ctrl+X` / `Ctrl+V`), desfazer (`Ctrl+Z`), drag-and-drop interno/externo e permissões (`SITE CHMOD`).
 - **Interface multilíngue (`pt-BR` / `en`)** com tema claro/escuro e verificação discreta de atualizações.
