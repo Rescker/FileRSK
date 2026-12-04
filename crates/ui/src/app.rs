@@ -42,15 +42,6 @@ impl LogFilter {
             Self::Error => level == LogLevel::Error,
         }
     }
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::All => "Tudo",
-            Self::Info => "Info",
-            Self::Warn => "Avisos",
-            Self::Error => "Erros",
-        }
-    }
 }
 
 struct LocalEntry {
@@ -259,6 +250,7 @@ pub struct FileRskApp {
     form: ConnectForm,
     show_log: bool,
     show_sites: bool,
+    show_settings: bool,
     show_queue: bool,
     show_save_site: bool,
     save_site_name: String,
@@ -335,6 +327,7 @@ impl FileRskApp {
             form: ConnectForm::default(),
             show_log: false,
             show_sites: false,
+            show_settings: false,
             show_queue: true,
             show_save_site: false,
             save_site_name: String::new(),
@@ -789,6 +782,7 @@ impl FileRskApp {
         self.delete_dialog.is_some()
             || self.properties_dialog.is_some()
             || self.show_save_site
+            || self.show_settings
             || self.error.is_some()
     }
 
@@ -1023,39 +1017,19 @@ impl FileRskApp {
                     ui.label(RichText::new(label).size(12.0).color(theme.fg_muted()));
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let next_lang_tip = tr(
-                            self.lang,
-                            "Mudar idioma para Inglês",
-                            "Switch language to Portuguese",
-                        );
-                        if widgets::ghost_button(ui, self.lang.badge())
-                            .on_hover_text(next_lang_tip)
-                            .clicked()
+                        if widgets::icon_button(
+                            ui,
+                            theme,
+                            crate::icons::GEAR,
+                            tr(self.lang, "Configurações", "Settings"),
+                        )
+                        .clicked()
                         {
-                            self.lang = match self.lang {
-                                Lang::PtBr => Lang::En,
-                                Lang::En => Lang::PtBr,
-                            };
-                            i18n::save_prefs(UiPrefs {
-                                dark: self.target_dark,
-                                lang: self.lang,
-                            });
-                        }
-                        let (label, icon) = if self.target_dark {
-                            (tr(self.lang, "Claro", "Light"), crate::icons::SUN)
-                        } else {
-                            (tr(self.lang, "Escuro", "Dark"), crate::icons::MOON)
-                        };
-                        if widgets::ghost_button(ui, &widgets::icon_text(icon, label))
-                            .on_hover_text(tr(self.lang, "Alternar tema", "Toggle theme"))
-                            .clicked()
-                        {
-                            self.target_dark = !self.target_dark;
-                            i18n::save_prefs(UiPrefs {
-                                dark: self.target_dark,
-                                lang: self.lang,
-                            });
-                            ui.ctx().request_repaint();
+                            self.show_settings = !self.show_settings;
+                            if self.show_settings {
+                                self.show_log = false;
+                                self.show_sites = false;
+                            }
                         }
                         if widgets::ghost_button(
                             ui,
@@ -1066,6 +1040,7 @@ impl FileRskApp {
                             self.show_log = !self.show_log;
                             if self.show_log {
                                 self.show_sites = false;
+                                self.show_settings = false;
                             }
                         }
                         if widgets::ghost_button(
@@ -1076,6 +1051,7 @@ impl FileRskApp {
                         {
                             self.show_sites = true;
                             self.show_log = false;
+                            self.show_settings = false;
                         }
                         self.recent_menu(ui);
                     });
@@ -1547,6 +1523,7 @@ impl FileRskApp {
             return;
         }
         let theme = self.theme;
+        let lang = self.lang;
         let mut open = true;
         let mut clear = false;
         egui::Window::new("Log")
@@ -1561,10 +1538,16 @@ impl FileRskApp {
                         LogFilter::Warn,
                         LogFilter::Error,
                     ] {
-                        ui.selectable_value(&mut self.log_filter, filter, filter.label());
+                        let label = match filter {
+                            LogFilter::All => tr(lang, "Tudo", "All"),
+                            LogFilter::Info => "Info",
+                            LogFilter::Warn => tr(lang, "Avisos", "Warnings"),
+                            LogFilter::Error => tr(lang, "Erros", "Errors"),
+                        };
+                        ui.selectable_value(&mut self.log_filter, filter, label);
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if widgets::ghost_button(ui, "Limpar").clicked() {
+                        if widgets::ghost_button(ui, tr(lang, "Limpar", "Clear")).clicked() {
                             clear = true;
                         }
                     });
@@ -1603,32 +1586,43 @@ impl FileRskApp {
             return;
         }
         let theme = self.theme;
+        let lang = self.lang;
         ui.separator();
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new("Histórico de conexões recentes")
-                    .size(11.0)
-                    .color(theme.fg_muted()),
+                RichText::new(tr(
+                    lang,
+                    "Histórico de conexões recentes",
+                    "Recent connections history",
+                ))
+                .size(11.0)
+                .color(theme.fg_muted()),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if widgets::ghost_button(ui, "Limpar recentes").clicked() {
+                if widgets::ghost_button(ui, tr(lang, "Limpar recentes", "Clear recents")).clicked()
+                {
                     *clear = true;
                 }
             });
         });
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "lista de sites salvos com cartões e rodapé de recentes"
+    )]
     fn draw_sites(&mut self, ui: &mut egui::Ui) {
         if !self.show_sites {
             return;
         }
         let theme = self.theme;
+        let lang = self.lang;
         let mut open = true;
         let mut connect: Option<Site> = None;
         let mut delete: Option<SiteId> = None;
         let mut clear_recents = false;
 
-        egui::Window::new("Sites salvos")
+        egui::Window::new(tr(lang, "Sites salvos", "Saved sites"))
             .open(&mut open)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .default_size([520.0, 440.0])
@@ -1637,14 +1631,18 @@ impl FileRskApp {
                     ui.add_space(12.0);
                     ui.vertical_centered(|ui| {
                         ui.label(
-                            RichText::new("Nenhum site salvo")
+                            RichText::new(tr(lang, "Nenhum site salvo", "No saved sites"))
                                 .size(13.0)
                                 .color(theme.fg_muted()),
                         );
                         ui.label(
-                            RichText::new("Preencha a barra de conexão e clique em Salvar.")
-                                .size(11.0)
-                                .color(theme.fg_dim()),
+                            RichText::new(tr(
+                                lang,
+                                "Preencha a barra de conexão e clique em Salvar.",
+                                "Fill in the connection bar and click Save.",
+                            ))
+                            .size(11.0)
+                            .color(theme.fg_dim()),
                         );
                     });
                 }
@@ -1679,11 +1677,20 @@ impl FileRskApp {
                                         ui.with_layout(
                                             Layout::right_to_left(Align::Center),
                                             |ui| {
-                                                if widgets::ghost_button(ui, "Excluir").clicked() {
+                                                if widgets::ghost_button(
+                                                    ui,
+                                                    tr(lang, "Excluir", "Delete"),
+                                                )
+                                                .clicked()
+                                                {
                                                     delete = Some(site.id);
                                                 }
-                                                if widgets::primary_button(ui, theme, "Conectar")
-                                                    .clicked()
+                                                if widgets::primary_button(
+                                                    ui,
+                                                    theme,
+                                                    tr(lang, "Conectar", "Connect"),
+                                                )
+                                                .clicked()
                                                 {
                                                     connect = Some(site.clone());
                                                 }
@@ -1711,14 +1718,87 @@ impl FileRskApp {
         self.show_sites = open;
     }
 
+    fn draw_settings_dialog(&mut self, ui: &mut egui::Ui) {
+        if !self.show_settings {
+            return;
+        }
+        let theme = self.theme;
+        let lang = self.lang;
+        let mut open = true;
+        let mut close = false;
+        let prev_dark = self.target_dark;
+        let prev_lang = self.lang;
+
+        egui::Window::new(tr(lang, "Configurações", "Settings"))
+            .open(&mut open)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(340.0)
+            .show(ui.ctx(), |ui| {
+                ui.label(
+                    RichText::new(tr(lang, "Tema", "Theme"))
+                        .size(12.0)
+                        .strong()
+                        .color(theme.fg_primary()),
+                );
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.selectable_value(
+                        &mut self.target_dark,
+                        true,
+                        widgets::icon_text(crate::icons::MOON, tr(lang, "Escuro", "Dark")),
+                    );
+                    ui.selectable_value(
+                        &mut self.target_dark,
+                        false,
+                        widgets::icon_text(crate::icons::SUN, tr(lang, "Claro", "Light")),
+                    );
+                });
+                ui.add_space(10.0);
+                ui.label(
+                    RichText::new(tr(lang, "Idioma", "Language"))
+                        .size(12.0)
+                        .strong()
+                        .color(theme.fg_primary()),
+                );
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.lang, Lang::PtBr, "Português (BR)");
+                    ui.selectable_value(&mut self.lang, Lang::En, "English");
+                });
+                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    close = true;
+                }
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if widgets::ghost_button(ui, tr(lang, "Fechar", "Close")).clicked() {
+                        close = true;
+                    }
+                });
+            });
+
+        if self.target_dark != prev_dark || self.lang != prev_lang {
+            i18n::save_prefs(UiPrefs {
+                dark: self.target_dark,
+                lang: self.lang,
+            });
+            ui.ctx().request_repaint();
+        }
+        if close || !open {
+            self.show_settings = false;
+        }
+    }
+
     fn draw_save_site(&mut self, ui: &mut egui::Ui) {
         if !self.show_save_site {
             return;
         }
         let theme = self.theme;
+        let lang = self.lang;
         let mut open = true;
         let mut save = false;
-        egui::Window::new("Salvar conexão")
+        egui::Window::new(tr(lang, "Salvar conexão", "Save connection"))
             .open(&mut open)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .collapsible(false)
@@ -1726,7 +1806,7 @@ impl FileRskApp {
             .default_width(360.0)
             .show(ui.ctx(), |ui| {
                 ui.label(
-                    RichText::new("Nome do site")
+                    RichText::new(tr(lang, "Nome do site", "Site name"))
                         .size(11.0)
                         .color(theme.fg_muted()),
                 );
@@ -1736,16 +1816,20 @@ impl FileRskApp {
                 );
                 ui.add_space(4.0);
                 ui.label(
-                    RichText::new("A senha fica no Windows Credential Manager.")
-                        .size(10.5)
-                        .color(theme.fg_dim()),
+                    RichText::new(tr(
+                        lang,
+                        "A senha fica no Windows Credential Manager.",
+                        "The password is stored in Windows Credential Manager.",
+                    ))
+                    .size(10.5)
+                    .color(theme.fg_dim()),
                 );
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if widgets::primary_button(ui, theme, "Salvar").clicked() {
+                    if widgets::primary_button(ui, theme, tr(lang, "Salvar", "Save")).clicked() {
                         save = true;
                     }
-                    if widgets::ghost_button(ui, "Cancelar").clicked() {
+                    if widgets::ghost_button(ui, tr(lang, "Cancelar", "Cancel")).clicked() {
                         self.show_save_site = false;
                     }
                 });
@@ -1882,9 +1966,15 @@ impl FileRskApp {
                         .iter_selected()
                         .next()
                         .map_or("item", |e| e.name.as_ref());
-                    format!("Excluir \"{name}\"?")
+                    match self.lang {
+                        Lang::PtBr => format!("Excluir \"{name}\"?"),
+                        Lang::En => format!("Delete \"{name}\"?"),
+                    }
                 } else {
-                    format!("Excluir {} itens selecionados?", items.len())
+                    match self.lang {
+                        Lang::PtBr => format!("Excluir {} itens selecionados?", items.len()),
+                        Lang::En => format!("Delete {} selected items?", items.len()),
+                    }
                 };
                 self.delete_dialog = Some(DeleteDialog {
                     items: DeleteItems::Local(items),
@@ -1913,9 +2003,19 @@ impl FileRskApp {
                         .iter_selected()
                         .next()
                         .map_or("item", |e| e.name.as_ref());
-                    format!("Excluir \"{name}\" do servidor?")
+                    match self.lang {
+                        Lang::PtBr => format!("Excluir \"{name}\" do servidor?"),
+                        Lang::En => format!("Delete \"{name}\" from server?"),
+                    }
                 } else {
-                    format!("Excluir {} itens selecionados do servidor?", items.len())
+                    match self.lang {
+                        Lang::PtBr => {
+                            format!("Excluir {} itens selecionados do servidor?", items.len())
+                        }
+                        Lang::En => {
+                            format!("Delete {} selected items from server?", items.len())
+                        }
+                    }
                 };
                 self.delete_dialog = Some(DeleteDialog {
                     items: DeleteItems::Remote(items),
@@ -1931,11 +2031,12 @@ impl FileRskApp {
             return;
         };
         let theme = self.theme;
+        let lang = self.lang;
         let mut open = true;
         let mut confirm = false;
         let mut cancel = false;
 
-        egui::Window::new("Confirmar exclusão")
+        egui::Window::new(tr(lang, "Confirmar exclusão", "Confirm deletion"))
             .open(&mut open)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .collapsible(false)
@@ -1946,9 +2047,11 @@ impl FileRskApp {
                 if dialog.has_dirs {
                     ui.add_space(4.0);
                     ui.label(
-                        RichText::new(
+                        RichText::new(tr(
+                            lang,
                             "Pastas selecionadas serão excluídas com todo o seu conteúdo.",
-                        )
+                            "Selected folders will be deleted with all their contents.",
+                        ))
                         .size(11.0)
                         .color(theme.warning()),
                     );
@@ -1961,10 +2064,10 @@ impl FileRskApp {
                 }
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
-                    if widgets::primary_button(ui, theme, "Excluir").clicked() {
+                    if widgets::primary_button(ui, theme, tr(lang, "Excluir", "Delete")).clicked() {
                         confirm = true;
                     }
-                    if widgets::ghost_button(ui, "Cancelar").clicked() {
+                    if widgets::ghost_button(ui, tr(lang, "Cancelar", "Cancel")).clicked() {
                         cancel = true;
                     }
                 });
@@ -2087,11 +2190,12 @@ impl FileRskApp {
             return;
         };
         let theme = self.theme;
+        let lang = self.lang;
         let mut open = true;
         let mut apply = false;
         let mut close = false;
 
-        egui::Window::new("Propriedades")
+        egui::Window::new(tr(lang, "Propriedades", "Properties"))
             .open(&mut open)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .collapsible(false)
@@ -2102,10 +2206,18 @@ impl FileRskApp {
                     .num_columns(2)
                     .spacing([12.0, 6.0])
                     .show(ui, |ui| {
-                        ui.label(RichText::new("Nome").size(11.5).color(theme.fg_muted()));
+                        ui.label(
+                            RichText::new(tr(lang, "Nome", "Name"))
+                                .size(11.5)
+                                .color(theme.fg_muted()),
+                        );
                         ui.label(RichText::new(&dialog.name).color(theme.fg_primary()));
                         ui.end_row();
-                        ui.label(RichText::new("Caminho").size(11.5).color(theme.fg_muted()));
+                        ui.label(
+                            RichText::new(tr(lang, "Caminho", "Path"))
+                                .size(11.5)
+                                .color(theme.fg_muted()),
+                        );
                         ui.label(
                             RichText::new(&dialog.location)
                                 .monospace()
@@ -2113,13 +2225,25 @@ impl FileRskApp {
                                 .color(theme.fg_primary()),
                         );
                         ui.end_row();
-                        ui.label(RichText::new("Tipo").size(11.5).color(theme.fg_muted()));
+                        ui.label(
+                            RichText::new(tr(lang, "Tipo", "Type"))
+                                .size(11.5)
+                                .color(theme.fg_muted()),
+                        );
                         ui.label(RichText::new(&dialog.kind).color(theme.fg_primary()));
                         ui.end_row();
-                        ui.label(RichText::new("Tamanho").size(11.5).color(theme.fg_muted()));
+                        ui.label(
+                            RichText::new(tr(lang, "Tamanho", "Size"))
+                                .size(11.5)
+                                .color(theme.fg_muted()),
+                        );
                         ui.label(RichText::new(&dialog.size).color(theme.fg_primary()));
                         ui.end_row();
-                        ui.label(RichText::new("Modificado").size(11.5).color(theme.fg_muted()));
+                        ui.label(
+                            RichText::new(tr(lang, "Modificado", "Modified"))
+                                .size(11.5)
+                                .color(theme.fg_muted()),
+                        );
                         ui.label(RichText::new(&dialog.modified).color(theme.fg_primary()));
                         ui.end_row();
                     });
@@ -2131,13 +2255,17 @@ impl FileRskApp {
                 match &mut dialog.target {
                     PropertiesTarget::Local { readonly, .. } => {
                         ui.label(
-                            RichText::new("Atributos (Windows)")
-                                .size(12.0)
-                                .strong()
-                                .color(theme.fg_primary()),
+                            RichText::new(tr(
+                                lang,
+                                "Atributos (Windows)",
+                                "Attributes (Windows)",
+                            ))
+                            .size(12.0)
+                            .strong()
+                            .color(theme.fg_primary()),
                         );
                         ui.add_space(4.0);
-                        ui.checkbox(readonly, "Somente leitura");
+                        ui.checkbox(readonly, tr(lang, "Somente leitura", "Read-only"));
                     }
                     PropertiesTarget::Remote {
                         mode,
@@ -2146,16 +2274,22 @@ impl FileRskApp {
                         ..
                     } => {
                         ui.label(
-                            RichText::new("Permissões do arquivo (CHMOD)")
-                                .size(12.0)
-                                .strong()
-                                .color(theme.fg_primary()),
+                            RichText::new(tr(
+                                lang,
+                                "Permissões do arquivo (CHMOD)",
+                                "File permissions (CHMOD)",
+                            ))
+                            .size(12.0)
+                            .strong()
+                            .color(theme.fg_primary()),
                         );
                         if !*server_reported {
                             ui.label(
-                                RichText::new(
+                                RichText::new(tr(
+                                    lang,
                                     "Permissão atual não informada pelo servidor; exibindo padrão sugerido.",
-                                )
+                                    "Current permissions not reported by server; showing suggested default.",
+                                ))
                                 .size(10.5)
                                 .color(theme.fg_dim()),
                             );
@@ -2167,15 +2301,46 @@ impl FileRskApp {
                             .spacing([14.0, 4.0])
                             .show(ui, |ui| {
                                 ui.label("");
-                                ui.label(RichText::new("Ler").size(11.0).color(theme.fg_muted()));
-                                ui.label(RichText::new("Gravar").size(11.0).color(theme.fg_muted()));
                                 ui.label(
-                                    RichText::new("Executar").size(11.0).color(theme.fg_muted()),
+                                    RichText::new(tr(lang, "Ler", "Read"))
+                                        .size(11.0)
+                                        .color(theme.fg_muted()),
+                                );
+                                ui.label(
+                                    RichText::new(tr(lang, "Gravar", "Write"))
+                                        .size(11.0)
+                                        .color(theme.fg_muted()),
+                                );
+                                ui.label(
+                                    RichText::new(tr(lang, "Executar", "Execute"))
+                                        .size(11.0)
+                                        .color(theme.fg_muted()),
                                 );
                                 ui.end_row();
-                                permission_row(ui, "Dono", mode, 0o400, 0o200, 0o100);
-                                permission_row(ui, "Grupo", mode, 0o040, 0o020, 0o010);
-                                permission_row(ui, "Público", mode, 0o004, 0o002, 0o001);
+                                permission_row(
+                                    ui,
+                                    tr(lang, "Dono", "Owner"),
+                                    mode,
+                                    0o400,
+                                    0o200,
+                                    0o100,
+                                );
+                                permission_row(
+                                    ui,
+                                    tr(lang, "Grupo", "Group"),
+                                    mode,
+                                    0o040,
+                                    0o020,
+                                    0o010,
+                                );
+                                permission_row(
+                                    ui,
+                                    tr(lang, "Público", "Public"),
+                                    mode,
+                                    0o004,
+                                    0o002,
+                                    0o001,
+                                );
                             });
                         if *mode != before_mode {
                             *octal_input = format!("{mode:03o}");
@@ -2183,7 +2348,7 @@ impl FileRskApp {
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
                             ui.label(
-                                RichText::new("Valor numérico:")
+                                RichText::new(tr(lang, "Valor numérico:", "Numeric value:"))
                                     .size(11.5)
                                     .color(theme.fg_muted()),
                             );
@@ -2206,10 +2371,11 @@ impl FileRskApp {
                 }
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
-                    if widgets::primary_button(ui, theme, "Aplicar").clicked() {
+                    if widgets::primary_button(ui, theme, tr(lang, "Aplicar", "Apply")).clicked()
+                    {
                         apply = true;
                     }
-                    if widgets::ghost_button(ui, "Fechar").clicked() {
+                    if widgets::ghost_button(ui, tr(lang, "Fechar", "Close")).clicked() {
                         close = true;
                     }
                 });
@@ -2415,8 +2581,9 @@ impl FileRskApp {
             return;
         };
         let theme = self.theme;
+        let lang = self.lang;
         let mut open = true;
-        egui::Window::new("Erro")
+        egui::Window::new(tr(lang, "Erro", "Error"))
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .collapsible(false)
             .resizable(false)
@@ -2424,7 +2591,7 @@ impl FileRskApp {
             .show(ui.ctx(), |ui| {
                 ui.label(RichText::new(error).color(theme.error()));
                 ui.add_space(6.0);
-                if widgets::ghost_button(ui, "Fechar").clicked() {
+                if widgets::ghost_button(ui, tr(lang, "Fechar", "Close")).clicked() {
                     self.error = None;
                 }
             });
@@ -2613,22 +2780,29 @@ impl FileRskApp {
                 }
                 empty_response.context_menu(|ui| {
                     ui.set_min_width(180.0);
-                    if ui.button("Nova pasta…").clicked() {
+                    if ui.button(tr(lang, "Nova pasta…", "New folder…")).clicked() {
                         create_dir = true;
                         ui.close();
                     }
-                    if ui.button("Novo arquivo…").clicked() {
+                    if ui.button(tr(lang, "Novo arquivo…", "New file…")).clicked() {
                         create_file = true;
                         ui.close();
                     }
-                    if self.cut_clipboard.is_some() && ui.button("Colar (Ctrl+V)").clicked() {
+                    if self.cut_clipboard.is_some()
+                        && ui
+                            .button(tr(lang, "Colar (Ctrl+V)", "Paste (Ctrl+V)"))
+                            .clicked()
+                    {
                         event = Some(TableEvent::Command {
                             view: 0,
                             command: TableCommand::Paste,
                         });
                         ui.close();
                     }
-                    if ui.button("Atualizar (F5)").clicked() {
+                    if ui
+                        .button(tr(lang, "Atualizar (F5)", "Refresh (F5)"))
+                        .clicked()
+                    {
                         refresh = true;
                         ui.close();
                     }
@@ -2659,26 +2833,36 @@ impl FileRskApp {
                 }
                 table_response.context_menu(|ui| {
                     ui.set_min_width(180.0);
-                    if ui.button("Nova pasta…").clicked() {
+                    if ui.button(tr(lang, "Nova pasta…", "New folder…")).clicked() {
                         create_dir = true;
                         ui.close();
                     }
-                    if ui.button("Novo arquivo…").clicked() {
+                    if ui.button(tr(lang, "Novo arquivo…", "New file…")).clicked() {
                         create_file = true;
                         ui.close();
                     }
-                    if self.cut_clipboard.is_some() && ui.button("Colar (Ctrl+V)").clicked() {
+                    if self.cut_clipboard.is_some()
+                        && ui
+                            .button(tr(lang, "Colar (Ctrl+V)", "Paste (Ctrl+V)"))
+                            .clicked()
+                    {
                         event = Some(TableEvent::Command {
                             view: 0,
                             command: TableCommand::Paste,
                         });
                         ui.close();
                     }
-                    if ui.button("Selecionar tudo").clicked() {
+                    if ui
+                        .button(tr(lang, "Selecionar tudo", "Select all"))
+                        .clicked()
+                    {
                         toggle_all = Some(true);
                         ui.close();
                     }
-                    if ui.button("Atualizar (F5)").clicked() {
+                    if ui
+                        .button(tr(lang, "Atualizar (F5)", "Refresh (F5)"))
+                        .clicked()
+                    {
                         refresh = true;
                         ui.close();
                     }
@@ -2984,17 +3168,19 @@ impl FileRskApp {
                 }
                 empty_response.context_menu(|ui| {
                     ui.set_min_width(180.0);
-                    if ui.button("Nova pasta…").clicked() {
+                    if ui.button(tr(lang, "Nova pasta…", "New folder…")).clicked() {
                         create_dir = true;
                         ui.close();
                     }
-                    if ui.button("Novo arquivo…").clicked() {
+                    if ui.button(tr(lang, "Novo arquivo…", "New file…")).clicked() {
                         create_file = true;
                         ui.close();
                     }
                     if self.cut_clipboard.is_some()
                         && self.connected.is_some()
-                        && ui.button("Colar (Ctrl+V)").clicked()
+                        && ui
+                            .button(tr(lang, "Colar (Ctrl+V)", "Paste (Ctrl+V)"))
+                            .clicked()
                     {
                         event = Some(TableEvent::Command {
                             view: 0,
@@ -3002,7 +3188,10 @@ impl FileRskApp {
                         });
                         ui.close();
                     }
-                    if ui.button("Atualizar (F5)").clicked() {
+                    if ui
+                        .button(tr(lang, "Atualizar (F5)", "Refresh (F5)"))
+                        .clicked()
+                    {
                         refresh = true;
                         ui.close();
                     }
@@ -3033,17 +3222,19 @@ impl FileRskApp {
                 }
                 table_response.context_menu(|ui| {
                     ui.set_min_width(180.0);
-                    if ui.button("Nova pasta…").clicked() {
+                    if ui.button(tr(lang, "Nova pasta…", "New folder…")).clicked() {
                         create_dir = true;
                         ui.close();
                     }
-                    if ui.button("Novo arquivo…").clicked() {
+                    if ui.button(tr(lang, "Novo arquivo…", "New file…")).clicked() {
                         create_file = true;
                         ui.close();
                     }
                     if self.cut_clipboard.is_some()
                         && self.connected.is_some()
-                        && ui.button("Colar (Ctrl+V)").clicked()
+                        && ui
+                            .button(tr(lang, "Colar (Ctrl+V)", "Paste (Ctrl+V)"))
+                            .clicked()
                     {
                         event = Some(TableEvent::Command {
                             view: 0,
@@ -3051,11 +3242,17 @@ impl FileRskApp {
                         });
                         ui.close();
                     }
-                    if ui.button("Selecionar tudo").clicked() {
+                    if ui
+                        .button(tr(lang, "Selecionar tudo", "Select all"))
+                        .clicked()
+                    {
                         toggle_all = Some(true);
                         ui.close();
                     }
-                    if ui.button("Atualizar (F5)").clicked() {
+                    if ui
+                        .button(tr(lang, "Atualizar (F5)", "Refresh (F5)"))
+                        .clicked()
+                    {
                         refresh = true;
                         ui.close();
                     }
@@ -3710,6 +3907,7 @@ impl eframe::App for FileRskApp {
         self.draw_panes(ui, frame);
         self.draw_log(ui);
         self.draw_sites(ui);
+        self.draw_settings_dialog(ui);
         self.draw_save_site(ui);
         self.draw_delete_dialog(ui);
         self.draw_properties_dialog(ui);

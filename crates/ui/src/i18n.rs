@@ -20,14 +20,6 @@ impl Lang {
     }
 
     #[must_use]
-    pub const fn badge(self) -> &'static str {
-        match self {
-            Self::PtBr => "PT",
-            Self::En => "EN",
-        }
-    }
-
-    #[must_use]
     pub fn parse(value: &str) -> Self {
         if value.trim().eq_ignore_ascii_case("en") {
             Self::En
