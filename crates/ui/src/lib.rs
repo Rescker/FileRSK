@@ -19,6 +19,7 @@ mod i18n;
 mod icons;
 mod theme;
 mod widgets;
+mod win_dnd;
 
 pub use app::FileRskApp;
 pub use theme::Theme;

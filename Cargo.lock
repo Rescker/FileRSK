@@ -1723,6 +1723,7 @@ dependencies = [
 name = "filersk-ui"
 version = "1.2.0"
 dependencies = [
+ "arboard",
  "eframe",
  "egui",
  "egui-phosphor",
@@ -1731,8 +1732,11 @@ dependencies = [
  "filersk-app",
  "filersk-domain",
  "natord",
+ "raw-window-handle",
  "rfd",
  "tracing",
+ "windows",
+ "windows-core",
  "windows-sys 0.61.2",
 ]
 

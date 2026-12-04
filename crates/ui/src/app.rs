@@ -284,6 +284,8 @@ pub struct FileRskApp {
     local_card_rect: Option<egui::Rect>,
     remote_card_rect: Option<egui::Rect>,
     last_pointer_pos: Option<egui::Pos2>,
+    os_drop: Option<crate::win_dnd::OsDropReceiver>,
+    os_hover_pos: Option<egui::Pos2>,
     next_edit_id: u64,
     edit_watcher: EditWatcher,
     active: PaneKind,
@@ -371,6 +373,8 @@ impl FileRskApp {
             local_card_rect: None,
             remote_card_rect: None,
             last_pointer_pos: None,
+            os_drop: crate::win_dnd::OsDropReceiver::register(cc),
+            os_hover_pos: None,
             next_edit_id: 1,
             edit_watcher: EditWatcher::new(Arc::clone(&repaint)),
             active: PaneKind::Local,
@@ -3870,7 +3874,25 @@ impl FileRskApp {
         if pointer_pos.is_some() {
             self.last_pointer_pos = pointer_pos;
         }
-        let hovered_os = ctx.input(|i| !i.raw.hovered_files.is_empty());
+        let mut os_dropped: Vec<(Option<egui::Pos2>, Vec<PathBuf>)> = Vec::new();
+        if let Some(receiver) = &self.os_drop {
+            for ev in receiver.drain() {
+                match ev {
+                    crate::win_dnd::OsDropEvent::Hover(pos) => {
+                        self.os_hover_pos = Some(pos);
+                    }
+                    crate::win_dnd::OsDropEvent::Leave => {
+                        self.os_hover_pos = None;
+                    }
+                    crate::win_dnd::OsDropEvent::Drop { pos, paths } => {
+                        self.os_hover_pos = None;
+                        os_dropped.push((Some(pos), paths));
+                    }
+                }
+            }
+        }
+        let hovered_os =
+            self.os_hover_pos.is_some() || ctx.input(|i| !i.raw.hovered_files.is_empty());
         let dropped: Vec<PathBuf> = ctx.input(|i| {
             i.raw
                 .dropped_files
@@ -3878,11 +3900,13 @@ impl FileRskApp {
                 .map(|file| file.path().to_path_buf())
                 .collect()
         });
-        let os_pos = if hovered_os || !dropped.is_empty() {
-            win_cursor::cursor_pos_in_viewport(ctx)
-        } else {
-            None
-        };
+        let os_pos = self.os_hover_pos.or_else(|| {
+            if hovered_os || !dropped.is_empty() {
+                win_cursor::cursor_pos_in_viewport(ctx)
+            } else {
+                None
+            }
+        });
         let effective_pos = os_pos.or(pointer_pos).or(self.last_pointer_pos);
 
         if self.drag_payload.is_some() || hovered_os {
@@ -3902,6 +3926,9 @@ impl FileRskApp {
             }
         }
 
+        for (pos, paths) in os_dropped {
+            self.complete_os_drop(pos, paths);
+        }
         if !dropped.is_empty() {
             self.complete_os_drop(effective_pos, dropped);
         }
@@ -4102,6 +4129,49 @@ impl FileRskApp {
         }
     }
 
+    fn paste_from_os_clipboard(&mut self) {
+        let Ok(mut cb) = arboard::Clipboard::new() else {
+            return;
+        };
+        let paths = cb
+            .get()
+            .file_list()
+            .ok()
+            .filter(|list| !list.is_empty())
+            .or_else(|| {
+                cb.get_text()
+                    .ok()
+                    .map(|text| crate::win_dnd::parse_uri_or_path_lines(&text))
+                    .filter(|list| !list.is_empty())
+            });
+        let Some(paths) = paths else {
+            return;
+        };
+        match self.active {
+            PaneKind::Remote if self.connected.is_some() => {
+                let files: Vec<PathBuf> = paths.into_iter().filter(|p| !p.is_dir()).collect();
+                if files.is_empty() {
+                    tr(
+                        self.lang,
+                        "Envio de pastas inteiras ainda não suportado; cole arquivos.",
+                        "Uploading entire folders is not supported yet; paste files.",
+                    )
+                    .clone_into(&mut self.status);
+                    return;
+                }
+                self.handle.send(Command::Upload {
+                    local: files,
+                    remote_dir: self.remote.path.clone(),
+                });
+            }
+            PaneKind::Local => {
+                let target_dir = self.local.path.clone();
+                self.copy_dropped_files_local(&paths, &target_dir);
+            }
+            PaneKind::Remote => {}
+        }
+    }
+
     fn complete_os_drop(&mut self, pos: Option<egui::Pos2>, paths: Vec<PathBuf>) {
         if paths.is_empty() {
             return;
@@ -4241,6 +4311,7 @@ impl FileRskApp {
 
     fn paste_clipboard(&mut self) {
         let Some(clip) = self.cut_clipboard.take() else {
+            self.paste_from_os_clipboard();
             return;
         };
         match (clip.source, self.active) {
