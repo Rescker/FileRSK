@@ -667,7 +667,7 @@ Hot paths e regras:
 ```toml
 [profile.release]
 opt-level = "s"
-lto = "fat"
+lto = "thin"
 codegen-units = 1
 panic = "abort"
 strip = "symbols"
@@ -890,7 +890,7 @@ parking_lot = "0.12"
 
 [profile.release]
 opt-level = "s"
-lto = "fat"
+lto = "thin"
 codegen-units = 1
 panic = "abort"
 strip = "symbols"
