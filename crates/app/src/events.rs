@@ -73,6 +73,7 @@ pub enum Event {
         path: RemotePath,
         entries: Vec<Entry>,
     },
+    LocalChanged,
     Queue(Vec<QueueRow>),
     Progress {
         item_id: ItemId,

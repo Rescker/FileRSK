@@ -208,7 +208,7 @@ async fn run(
             }
             event = engine_rx.recv() => {
                 let Some(event) = event else { break };
-                core.handle_engine_event(event);
+                core.handle_engine_event(event).await;
             }
         }
     }
@@ -707,23 +707,47 @@ impl Core {
         self.emit(Event::Queue(rows));
     }
 
-    fn handle_engine_event(&mut self, event: EngineEvent) {
+    async fn handle_engine_event(&mut self, event: EngineEvent) {
         match event {
             EngineEvent::StateChanged {
                 item_id,
                 state,
                 message,
             } => {
+                let mut completed_upload_path: Option<String> = None;
+                let mut completed_download = false;
                 if let Some(row) = self.queue.get_mut(&item_id) {
                     row.state = state;
                     row.error = message;
-                    if state == TransferState::Running {
+                    if state == TransferState::Completed {
+                        if let Some(total) = row.total {
+                            row.bytes_done = total;
+                        }
+                        if row.direction == "upload" {
+                            completed_upload_path = Some(row.remote_path.clone());
+                        } else if row.direction == "download" {
+                            completed_download = true;
+                        }
+                    }
+                    if !matches!(state, TransferState::Running | TransferState::Checking) {
                         row.bytes_per_second = 0;
                     }
                 } else {
                     self.reload_queue();
                 }
                 self.emit_queue();
+
+                if let Some(remote_path) = completed_upload_path
+                    && let Some(browser) = &self.browser
+                    && RemotePath::parse(&remote_path)
+                        .is_ok_and(|path| path.parent() == browser.cwd)
+                {
+                    let cwd = browser.cwd.clone();
+                    self.list_dir(cwd).await;
+                }
+                if completed_download {
+                    self.emit(Event::LocalChanged);
+                }
             }
             EngineEvent::Progress(ProgressUpdate {
                 item_id,
