@@ -87,6 +87,33 @@ pub struct Site {
     pub updated_at: i64,
 }
 
+/// Conexão usada recentemente, para religar com um clique.
+///
+/// Metadado puro: nunca guarda senha. A credencial continua no Credential Manager,
+/// indexada pelo `SiteId` do perfil salvo correspondente.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecentConnection {
+    /// Perfil salvo que originou a conexão (permite buscar a credencial no cofre).
+    pub site_id: SiteId,
+    pub host: String,
+    pub port: u16,
+    pub protocol: Protocol,
+    pub username: Option<String>,
+    pub site_name: String,
+    pub last_used_at: i64,
+}
+
+impl RecentConnection {
+    /// Nome curto para exibição (`usuário@host` quando houver usuário).
+    #[must_use]
+    pub fn display_target(&self) -> String {
+        match &self.username {
+            Some(user) if !user.is_empty() => format!("{user}@{}:{}", self.host, self.port),
+            _ => format!("{}:{}", self.host, self.port),
+        }
+    }
+}
+
 /// Modo de transferência (`TYPE`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum TransferMode {

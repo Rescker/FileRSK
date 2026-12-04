@@ -7,7 +7,7 @@ use rusqlite::Connection;
 use crate::error::{Result, StoreError};
 
 /// Versão de schema esperada pelo binário.
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 const MIGRATION_V1: &str = r"
 CREATE TABLE IF NOT EXISTS sites (
@@ -63,6 +63,24 @@ CREATE TABLE IF NOT EXISTS meta (
 );
 ";
 
+/// Conexões recentes: metadados de uso, sem qualquer segredo.
+const MIGRATION_V2: &str = r"
+CREATE TABLE IF NOT EXISTS recent_connections (
+    site_id      TEXT NOT NULL,
+    host         TEXT NOT NULL,
+    port         INTEGER NOT NULL,
+    protocol     TEXT NOT NULL,
+    username     TEXT NOT NULL DEFAULT '',
+    site_name    TEXT NOT NULL,
+    last_used_at INTEGER NOT NULL,
+    use_count    INTEGER NOT NULL DEFAULT 1,
+    PRIMARY KEY (host, port, protocol, username)
+);
+
+CREATE INDEX IF NOT EXISTS idx_recent_used
+    ON recent_connections(last_used_at DESC);
+";
+
 /// Aplica as migrações pendentes e devolve a versão resultante.
 pub fn migrate(connection: &Connection) -> Result<i64> {
     connection.pragma_update(None, "journal_mode", "WAL")?;
@@ -94,6 +112,21 @@ pub fn migrate(connection: &Connection) -> Result<i64> {
             }
         }
         version = 1;
+    }
+
+    if version < 2 {
+        connection.execute_batch("BEGIN IMMEDIATE;")?;
+        let result = connection
+            .execute_batch(MIGRATION_V2)
+            .and_then(|()| connection.pragma_update(None, "user_version", 2));
+        match result {
+            Ok(()) => connection.execute_batch("COMMIT;")?,
+            Err(error) => {
+                let _ = connection.execute_batch("ROLLBACK;");
+                return Err(error.into());
+            }
+        }
+        version = 2;
     }
 
     Ok(version)
@@ -131,8 +164,25 @@ mod tests {
     #[test]
     fn migration_is_idempotent() {
         let connection = memory();
-        assert_eq!(migrate(&connection).expect("migra"), 1);
-        assert_eq!(migrate(&connection).expect("migra de novo"), 1);
+        assert_eq!(migrate(&connection).expect("migra"), 2);
+        assert_eq!(migrate(&connection).expect("migra de novo"), 2);
+    }
+
+    #[test]
+    fn migration_adds_recents_to_v1_database() {
+        let connection = memory();
+        connection.execute_batch(MIGRATION_V1).expect("schema v1");
+        connection
+            .pragma_update(None, "user_version", 1)
+            .expect("versão v1");
+
+        assert_eq!(migrate(&connection).expect("migra"), 2);
+        let rows: i64 = connection
+            .query_row("SELECT count(*) FROM recent_connections", [], |row| {
+                row.get(0)
+            })
+            .expect("tabela existe");
+        assert_eq!(rows, 0);
     }
 
     #[test]

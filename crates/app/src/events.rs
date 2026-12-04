@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use filersk_domain::{Entry, ItemId, RemotePath, Site, SiteId, TransferState};
+use filersk_domain::{Entry, ItemId, RecentConnection, RemotePath, Site, SiteId, TransferState};
 
 /// Ações que a UI pode pedir ao núcleo.
 #[derive(Clone, Debug)]
@@ -36,6 +36,8 @@ pub enum Command {
         password: Option<String>,
     },
     DeleteSite(SiteId),
+    LoadRecents,
+    ClearRecents,
     Shutdown,
 }
 
@@ -66,6 +68,7 @@ pub enum Event {
         message: String,
     },
     Sites(Vec<Site>),
+    Recents(Vec<RecentConnection>),
     Error(String),
 }
 

@@ -25,4 +25,4 @@ pub use entry::{Entry, EntryKind, RemotePath};
 pub use error::{DomainError, Result};
 pub use ids::{AttemptId, BatchId, ItemId, SessionId, SiteId};
 pub use queue::{Direction, Priority, QueueItem, TransferState};
-pub use site::{Protocol, Site, TlsMode, TransferMode};
+pub use site::{Protocol, RecentConnection, Site, TlsMode, TransferMode};

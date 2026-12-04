@@ -6,7 +6,8 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use filersk_domain::{
-    Direction, Entry, ItemId, Priority, QueueItem, RemotePath, Site, SiteId, TransferState,
+    Direction, Entry, ItemId, Priority, QueueItem, RecentConnection, RemotePath, Site, SiteId,
+    TransferState,
 };
 use filersk_engine::{Engine, EngineEvent, LogLevel as EngineLogLevel, ProgressUpdate};
 use filersk_protocol::{FtpSession, SessionConfig};
@@ -181,6 +182,7 @@ async fn run(
 
     core.reload_queue();
     core.emit_sites();
+    core.emit_recents();
 
     loop {
         tokio::select! {
@@ -249,6 +251,13 @@ impl Core {
             Command::LoadSites => self.emit_sites(),
             Command::SaveSite { site, password } => self.save_site(site, password),
             Command::DeleteSite(id) => self.delete_site(id),
+            Command::LoadRecents => self.emit_recents(),
+            Command::ClearRecents => {
+                if let Err(error) = self.store.clear_recents() {
+                    self.emit(Event::Error(error.to_string()));
+                }
+                self.emit_recents();
+            }
             Command::Shutdown => {}
         }
     }
@@ -299,9 +308,10 @@ impl Core {
                 });
                 self.browser = Some(Browser {
                     session,
-                    site,
+                    site: site.clone(),
                     cwd: cwd.clone(),
                 });
+                self.record_recent(&site);
                 self.list_dir(cwd).await;
             }
             Err(error) => {
@@ -440,6 +450,12 @@ impl Core {
 
     fn save_site(&mut self, mut site: Site, password: Option<String>) {
         site.updated_at = now();
+        if site.created_at == 0 {
+            site.created_at = site.updated_at;
+        }
+        if password.as_deref().is_some_and(|value| !value.is_empty()) {
+            site.credential_ref = Some(site.id.to_string());
+        }
         if let Err(error) = self.store.upsert_site(&site) {
             self.emit(Event::Error(error.to_string()));
             return;
@@ -478,6 +494,30 @@ impl Core {
     fn emit_sites(&self) {
         match self.store.sites() {
             Ok(sites) => self.emit(Event::Sites(sites)),
+            Err(error) => self.emit(Event::Error(error.to_string())),
+        }
+    }
+
+    /// Registra o uso do site para a lista de recentes e republica a lista.
+    fn record_recent(&self, site: &Site) {
+        let recent = RecentConnection {
+            site_id: site.id,
+            host: site.host.clone(),
+            port: site.port,
+            protocol: site.protocol,
+            username: site.username.clone(),
+            site_name: site.name.clone(),
+            last_used_at: now(),
+        };
+        if let Err(error) = self.store.record_recent(&recent) {
+            warn!(%error, "não foi possível registrar conexão recente");
+        }
+        self.emit_recents();
+    }
+
+    fn emit_recents(&self) {
+        match self.store.recents(12) {
+            Ok(recents) => self.emit(Event::Recents(recents)),
             Err(error) => self.emit(Event::Error(error.to_string())),
         }
     }

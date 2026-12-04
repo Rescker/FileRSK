@@ -5,8 +5,8 @@ use std::sync::mpsc::{self, Sender};
 use std::thread;
 
 use filersk_domain::{
-    AttemptId, BatchId, Direction, ItemId, Priority, Protocol, QueueItem, Site, SiteId, TlsMode,
-    TransferMode, TransferState,
+    AttemptId, BatchId, Direction, ItemId, Priority, Protocol, QueueItem, RecentConnection, Site,
+    SiteId, TlsMode, TransferMode, TransferState,
 };
 use rusqlite::{Connection, params};
 use tracing::{debug, info};
@@ -119,6 +119,65 @@ impl Store {
         )?;
         self.connection
             .execute("DELETE FROM sites WHERE id = ?1", params![id.to_string()])?;
+        Ok(())
+    }
+
+    /// Registra (ou atualiza) uma conexão recente. Sempre sem senha.
+    pub fn record_recent(&mut self, recent: &RecentConnection) -> Result<()> {
+        self.connection.execute(
+            "INSERT INTO recent_connections (
+                site_id, host, port, protocol, username, site_name, last_used_at, use_count
+             ) VALUES (?1,?2,?3,?4,?5,?6,?7,1)
+             ON CONFLICT(host, port, protocol, username) DO UPDATE SET
+                site_id = excluded.site_id,
+                site_name = excluded.site_name,
+                last_used_at = excluded.last_used_at,
+                use_count = recent_connections.use_count + 1",
+            params![
+                recent.site_id.to_string(),
+                recent.host,
+                i64::from(recent.port),
+                recent.protocol.as_str(),
+                recent.username.as_deref().unwrap_or(""),
+                recent.site_name,
+                recent.last_used_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Lista as conexões mais recentes, da mais nova para a mais antiga.
+    pub fn recents(&self, limit: usize) -> Result<Vec<RecentConnection>> {
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let mut statement = self.connection.prepare(
+            "SELECT site_id, host, port, protocol, username, site_name, last_used_at
+             FROM recent_connections
+             ORDER BY last_used_at DESC, use_count DESC
+             LIMIT ?1",
+        )?;
+        let rows = statement.query_map([limit], |row| {
+            let username: String = row.get(4)?;
+            Ok(RecentConnection {
+                site_id: SiteId::from_uuid(parse_uuid(&row.get::<_, String>(0)?)?),
+                host: row.get(1)?,
+                port: row.get::<_, i64>(2)? as u16,
+                protocol: Protocol::parse(&row.get::<_, String>(3)?).unwrap_or(Protocol::Ftp),
+                username: if username.is_empty() {
+                    None
+                } else {
+                    Some(username)
+                },
+                site_name: row.get(5)?,
+                last_used_at: row.get(6)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Apaga o histórico de conexões recentes.
+    pub fn clear_recents(&mut self) -> Result<()> {
+        self.connection
+            .execute("DELETE FROM recent_connections", [])?;
         Ok(())
     }
 
@@ -276,6 +335,9 @@ enum Job {
     UpsertSite(Site, mpsc::Sender<Result<()>>),
     Sites(mpsc::Sender<Result<Vec<Site>>>),
     RemoveSite(SiteId, mpsc::Sender<Result<()>>),
+    RecordRecent(RecentConnection, mpsc::Sender<Result<()>>),
+    Recents(usize, mpsc::Sender<Result<Vec<RecentConnection>>>),
+    ClearRecents(mpsc::Sender<Result<()>>),
     Enqueue(Vec<QueueItem>, mpsc::Sender<Result<Vec<QueueItem>>>),
     UpdateItem(QueueItem, mpsc::Sender<Result<()>>),
     RemoveItem(ItemId, mpsc::Sender<Result<()>>),
@@ -312,6 +374,15 @@ impl StoreHandle {
                         }
                         Job::RemoveSite(id, reply) => {
                             let _ = reply.send(store.remove_site(id));
+                        }
+                        Job::RecordRecent(recent, reply) => {
+                            let _ = reply.send(store.record_recent(&recent));
+                        }
+                        Job::Recents(limit, reply) => {
+                            let _ = reply.send(store.recents(limit));
+                        }
+                        Job::ClearRecents(reply) => {
+                            let _ = reply.send(store.clear_recents());
                         }
                         Job::Enqueue(mut items, reply) => {
                             let result = store.enqueue(&mut items).map(|()| items);
@@ -357,6 +428,18 @@ impl StoreHandle {
 
     pub fn remove_site(&self, id: SiteId) -> Result<()> {
         self.call(|reply| Job::RemoveSite(id, reply))
+    }
+
+    pub fn record_recent(&self, recent: &RecentConnection) -> Result<()> {
+        self.call(|reply| Job::RecordRecent(recent.clone(), reply))
+    }
+
+    pub fn recents(&self, limit: usize) -> Result<Vec<RecentConnection>> {
+        self.call(|reply| Job::Recents(limit, reply))
+    }
+
+    pub fn clear_recents(&self) -> Result<()> {
+        self.call(Job::ClearRecents)
     }
 
     /// Enfileira itens e devolve-os já com `seq` atribuído.
@@ -464,6 +547,51 @@ mod tests {
         assert_eq!(sites[0].name, "produção");
         assert_eq!(sites[0].protocol, Protocol::FtpsExplicit);
         assert_eq!(sites[0].host, "ftp.example.com");
+    }
+
+    #[test]
+    fn recents_are_deduplicated_and_ordered_by_last_use() {
+        let mut store = Store::in_memory().expect("memória");
+        let mut older = RecentConnection {
+            site_id: SiteId::new(),
+            host: "ftp.example.com".into(),
+            port: 21,
+            protocol: Protocol::Ftp,
+            username: Some("ana".into()),
+            site_name: "Exemplo".into(),
+            last_used_at: 100,
+        };
+        let mut newer = RecentConnection {
+            site_id: SiteId::new(),
+            host: "files.example.net".into(),
+            port: 990,
+            protocol: Protocol::FtpsImplicit,
+            username: None,
+            site_name: "Backup".into(),
+            last_used_at: 200,
+        };
+        store.record_recent(&older).expect("grava");
+        store.record_recent(&newer).expect("grava");
+
+        let recents = store.recents(10).expect("lê");
+        assert_eq!(recents.len(), 2);
+        assert_eq!(recents[0].host, "files.example.net");
+
+        older.last_used_at = 300;
+        older.site_name = "Exemplo novo".into();
+        store.record_recent(&older).expect("atualiza");
+        newer.last_used_at = 250;
+        store.record_recent(&newer).expect("atualiza");
+
+        let recents = store.recents(10).expect("lê");
+        assert_eq!(recents.len(), 2, "chave natural evita duplicata");
+        assert_eq!(recents[0].host, "ftp.example.com");
+        assert_eq!(recents[0].site_name, "Exemplo novo");
+        assert_eq!(recents[0].username.as_deref(), Some("ana"));
+        assert_eq!(recents[0].display_target(), "ana@ftp.example.com:21");
+
+        store.clear_recents().expect("limpa");
+        assert_eq!(store.recents(10).expect("lê").len(), 0);
     }
 
     #[test]
