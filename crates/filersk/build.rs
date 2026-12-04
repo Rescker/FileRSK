@@ -6,10 +6,7 @@ fn main() {
         let mut res = winresource::WindowsResource::new();
         res.set_icon("../../assets/icon.ico");
         res.set("ProductName", "FileRSK");
-        res.set(
-            "FileDescription",
-            "FileRSK — Cliente FTP/FTPS leve para Windows",
-        );
+        res.set("FileDescription", "FileRSK");
         if let Err(error) = res.compile() {
             println!("cargo:warning=falha ao embutir recurso Windows: {error}");
         }
