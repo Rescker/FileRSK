@@ -1101,7 +1101,10 @@ impl FileRskApp {
                         }
                         if widgets::ghost_button(
                             ui,
-                            &widgets::icon_text(crate::icons::HARD_DRIVES, "Sites"),
+                            &widgets::icon_text(
+                                crate::icons::HARD_DRIVES,
+                                tr(self.lang, "Servidores", "Servers"),
+                            ),
                         )
                         .clicked()
                         {
@@ -1220,7 +1223,7 @@ impl FileRskApp {
                 if widgets::ghost_button(ui, tr(lang, "Desconectar", "Disconnect")).clicked() {
                     self.handle.send(Command::Disconnect);
                 }
-                if widgets::ghost_button(ui, tr(lang, "Salvar site", "Save site")).clicked() {
+                if widgets::ghost_button(ui, tr(lang, "Salvar servidor", "Save server")).clicked() {
                     self.open_save_dialog();
                 }
             });
@@ -1687,7 +1690,7 @@ impl FileRskApp {
         let mut cancel_rename = false;
         let mut clear_recents = false;
 
-        egui::Window::new(tr(lang, "Sites salvos", "Saved sites"))
+        egui::Window::new(tr(lang, "Servidores salvos", "Saved servers"))
             .open(&mut open)
             .pivot(egui::Align2::CENTER_CENTER)
             .default_pos(ui.ctx().content_rect().center())
@@ -1697,7 +1700,7 @@ impl FileRskApp {
                     ui.add_space(12.0);
                     ui.vertical_centered(|ui| {
                         ui.label(
-                            RichText::new(tr(lang, "Nenhum site salvo", "No saved sites"))
+                            RichText::new(tr(lang, "Nenhum servidor salvo", "No saved servers"))
                                 .size(13.0)
                                 .color(theme.fg_muted()),
                         );
@@ -1854,7 +1857,7 @@ impl FileRskApp {
 
         if let Some(site) = connect {
             self.connect_saved(site);
-            self.show_sites = false;
+            open = false;
         }
         if let Some(id) = delete {
             self.handle.send(Command::DeleteSite(id));
@@ -1969,7 +1972,7 @@ impl FileRskApp {
             .default_width(360.0)
             .show(ui.ctx(), |ui| {
                 ui.label(
-                    RichText::new(tr(lang, "Nome do site", "Site name"))
+                    RichText::new(tr(lang, "Nome do servidor", "Server name"))
                         .size(11.0)
                         .color(theme.fg_muted()),
                 );
