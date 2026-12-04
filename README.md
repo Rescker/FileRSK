@@ -6,14 +6,14 @@
   <img src="assets/logo-light.png" alt="FileRSK" width="360" />
 </picture>
 
-# FileRSK v1.1.0
+# FileRSK v1.2.0
 
-**Cliente FTP/FTPS/SFTP desktop para Windows, escrito em Rust.**  
+**Cliente FTP/FTPS/SFTP desktop para Windows e Linux, escrito em Rust.**  
 Painel duplo local/remoto, fila de transferências persistente e baixo consumo de memória.
 
 [![CI](https://github.com/Rescker/FileRSK/actions/workflows/ci.yml/badge.svg)](https://github.com/Rescker/FileRSK/actions/workflows/ci.yml)
 [![Release](https://github.com/Rescker/FileRSK/actions/workflows/release.yml/badge.svg)](https://github.com/Rescker/FileRSK/actions/workflows/release.yml)
-![Plataforma](https://img.shields.io/badge/Windows-10%2F11%20x64-0078D4?logo=windows)
+![Plataforma](https://img.shields.io/badge/Windows%20%7C%20Linux-x64-0078D4?logo=windows)
 ![Licença](https://img.shields.io/badge/Licença-MIT%20%2F%20Apache--2.0-blue)
 
 <br />
@@ -28,8 +28,9 @@ Painel duplo local/remoto, fila de transferências persistente e baixo consumo d
 
 Baixe a versão mais recente na página de [**Releases**](https://github.com/Rescker/FileRSK/releases):
 
-- **`FileRSK-Setup-1.1.0.exe`** *(recomendado)* — instalador por usuário (sem privilégios de administrador), com atalho no Menu Iniciar e desinstalador nativo.
-- **`filersk.exe`** — executável portátil único, sem dependências externas.
+- **`FileRSK-Setup-1.2.0.exe`** *(recomendado no Windows)* — instalador por usuário (sem privilégios de administrador), com atalho no Menu Iniciar e desinstalador nativo.
+- **`filersk.exe`** — executável portátil único para Windows, sem dependências externas.
+- **`filersk-linux-x86_64.tar.gz`** — binário único para Linux (`x86_64`).
 
 ## Recursos
 
