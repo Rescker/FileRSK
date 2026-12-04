@@ -769,6 +769,7 @@ Template:
 | ADR-013 | `keyring` 3.6 com feature `windows-native` em vez de `keyring-core` | aceito |
 | ADR-014 | Conexões recentes em SQLite (schema v2) e modelo de seleção por índice de origem | aceito |
 | ADR-015 | Ícones Phosphor via `egui-phosphor` com subset em compilação | aceito |
+| ADR-016 | Ícone nativo no `.exe` via `winresource` e instalador per-user com Inno Setup | aceito |
 
 ---
 
@@ -833,6 +834,21 @@ Template:
   A lista de ícones fica centralizada em um arquivo; trocar de biblioteca é mudar só esse arquivo.
 - **Alternativas:** PNGs por ícone (sem escala, mais peso), Lucide sem crate mantida (sem subset
   pronto), continuar com glifos de texto (desalinhados).
+
+### ADR-016 — Ícone no `.exe` (`winresource`) e instalador Inno Setup
+- **Status:** aceito (2026-12-03)
+- **Contexto:** o ícone da janela era carregado em tempo de execução, deixando `filersk.exe`
+  sem ícone próprio no Explorer, Menu Iniciar e busca do Windows; faltava empacotamento
+  com instalador e desinstalador.
+- **Decisão:** usar `winresource` como `[build-dependency]` em `crates/filersk` para embutir
+  `assets/icon.ico` e metadados de versão no recurso Windows do `.exe`, e distribuir com
+  script Inno Setup (`installer/filersk.iss`) em modo per-user (`%LOCALAPPDATA%\Programs\FileRSK`)
+  sem exigir administrador.
+- **Consequências:** o `.exe` exibe o logotipo nativamente em todo o Windows; o instalador cria
+  atalho no Menu Iniciar (indexado pela busca do Windows) e desinstalador nativo (`unins000.exe`)
+  com remoção opcional dos dados locais.
+- **Alternativas:** MSI/WiX (mais complexo para MVP), apenas zip portátil (sem atalho nem
+  desinstalador).
 
 ## 18. Apêndice — `Cargo.toml` de referência
 
