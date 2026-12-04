@@ -39,10 +39,11 @@ pub const fn tr<'a>(lang: Lang, pt: &'a str, en: &'a str) -> &'a str {
 }
 
 /// Preferências persistidas do usuário (`%LOCALAPPDATA%\FileRSK\prefs.ini`).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub struct UiPrefs {
     pub dark: bool,
     pub lang: Lang,
+    pub ignored_version: Option<String>,
 }
 
 impl Default for UiPrefs {
@@ -50,6 +51,7 @@ impl Default for UiPrefs {
         Self {
             dark: true,
             lang: Lang::PtBr,
+            ignored_version: None,
         }
     }
 }
@@ -79,6 +81,12 @@ pub fn parse_prefs(content: &str) -> UiPrefs {
         match key.trim() {
             "theme" => prefs.dark = !value.trim().eq_ignore_ascii_case("light"),
             "lang" => prefs.lang = Lang::parse(value),
+            "ignored_version" => {
+                let ver = value.trim();
+                if !ver.is_empty() {
+                    prefs.ignored_version = Some(ver.to_owned());
+                }
+            }
             _ => {}
         }
     }
@@ -87,9 +95,15 @@ pub fn parse_prefs(content: &str) -> UiPrefs {
 
 /// Serializa preferências no formato INI compatível com o instalador Inno Setup.
 #[must_use]
-pub fn format_prefs(prefs: UiPrefs) -> String {
+pub fn format_prefs(prefs: &UiPrefs) -> String {
     let theme = if prefs.dark { "dark" } else { "light" };
-    format!("[ui]\ntheme={theme}\nlang={}\n", prefs.lang.code())
+    let mut out = format!("[ui]\ntheme={theme}\nlang={}\n", prefs.lang.code());
+    if let Some(version) = &prefs.ignored_version {
+        out.push_str("ignored_version=");
+        out.push_str(version);
+        out.push('\n');
+    }
+    out
 }
 
 /// Carrega preferências do disco, usando padrões seguros em caso de ausência.
@@ -103,7 +117,7 @@ fn load_prefs_from(path: &Path) -> UiPrefs {
 }
 
 /// Salva preferências no disco.
-pub fn save_prefs(prefs: UiPrefs) {
+pub fn save_prefs(prefs: &UiPrefs) {
     let path = prefs_path();
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
@@ -139,8 +153,9 @@ mod tests {
         let prefs = UiPrefs {
             dark: false,
             lang: Lang::En,
+            ignored_version: Some("1.0.4".to_owned()),
         };
-        let encoded = format_prefs(prefs);
+        let encoded = format_prefs(&prefs);
         assert_eq!(parse_prefs(&encoded), prefs);
     }
 

@@ -225,6 +225,12 @@ struct TypeAheadState {
     last_at: Option<std::time::Instant>,
 }
 
+struct UpdateBanner {
+    version: String,
+    url: String,
+    slide: f32,
+}
+
 /// Estado da aplicação de UI.
 #[expect(
     clippy::struct_excessive_bools,
@@ -261,6 +267,8 @@ pub struct FileRskApp {
     cut_clipboard: Option<CutClipboard>,
     undo_stack: Vec<UndoAction>,
     type_ahead: TypeAheadState,
+    update_banner: Option<UpdateBanner>,
+    ignored_version: Option<String>,
     local_scroll_to: Option<usize>,
     remote_scroll_to: Option<usize>,
     drag_payload: Option<DragFiles>,
@@ -338,6 +346,8 @@ impl FileRskApp {
             cut_clipboard: None,
             undo_stack: Vec::new(),
             type_ahead: TypeAheadState::default(),
+            update_banner: None,
+            ignored_version: prefs.ignored_version,
             local_scroll_to: None,
             remote_scroll_to: None,
             drag_payload: None,
@@ -425,6 +435,15 @@ impl FileRskApp {
                 Event::Log { level, message } => self.push_log(level, message),
                 Event::Sites(sites) => self.sites = sites,
                 Event::Recents(recents) => self.recents = recents,
+                Event::UpdateAvailable { version, url } => {
+                    if self.ignored_version.as_deref() != Some(&version) {
+                        self.update_banner = Some(UpdateBanner {
+                            version,
+                            url,
+                            slide: 0.0,
+                        });
+                    }
+                }
                 Event::Error(message) => {
                     self.remote.loading = false;
                     if self.connected.is_none() && self.status.starts_with("Conectando") {
@@ -1779,10 +1798,7 @@ impl FileRskApp {
             });
 
         if self.target_dark != prev_dark || self.lang != prev_lang {
-            i18n::save_prefs(UiPrefs {
-                dark: self.target_dark,
-                lang: self.lang,
-            });
+            self.persist_prefs();
             ui.ctx().request_repaint();
         }
         if close || !open {
@@ -3872,6 +3888,82 @@ impl FileRskApp {
             self.reload_local();
         }
     }
+    fn persist_prefs(&self) {
+        i18n::save_prefs(&UiPrefs {
+            dark: self.target_dark,
+            lang: self.lang,
+            ignored_version: self.ignored_version.clone(),
+        });
+    }
+
+    fn draw_update_banner(&mut self, ui: &mut egui::Ui) {
+        let Some(mut banner) = self.update_banner.take() else {
+            return;
+        };
+        if banner.slide < 1.0 {
+            let dt = ui.ctx().input(|i| i.stable_dt).clamp(0.001, 0.05);
+            banner.slide = (banner.slide + dt / 0.18).min(1.0);
+            ui.ctx().request_repaint();
+        }
+        let theme = self.theme;
+        let lang = self.lang;
+        let mut accept = false;
+        let mut dismiss = false;
+        let pad_v = (6.0 * banner.slide).round() as i8;
+
+        egui::Panel::top("update_banner")
+            .frame(
+                egui::Frame::NONE
+                    .fill(theme.accent().gamma_multiply(0.14))
+                    .stroke(Stroke::new(1.0, theme.accent().gamma_multiply(0.35)))
+                    .inner_margin(Margin::symmetric(Theme::MARGIN_I8, pad_v)),
+            )
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let message = match lang {
+                        Lang::PtBr => format!(
+                            "Nova versão v{} encontrada — deseja atualizar?",
+                            banner.version
+                        ),
+                        Lang::En => format!(
+                            "New version v{} available — would you like to update?",
+                            banner.version
+                        ),
+                    };
+                    ui.label(RichText::new(message).size(12.0).color(theme.fg_primary()));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if widgets::ghost_button(ui, tr(lang, "Agora não", "Not now")).clicked() {
+                            dismiss = true;
+                        }
+                        if widgets::primary_button(ui, theme, tr(lang, "Atualizar", "Update"))
+                            .clicked()
+                        {
+                            accept = true;
+                        }
+                    });
+                });
+            });
+
+        if accept {
+            if banner
+                .url
+                .starts_with("https://github.com/Rescker/FileRSK/releases/")
+                && !banner.url.chars().any(char::is_control)
+            {
+                let _ = std::process::Command::new("cmd")
+                    .args(["/C", "start", "", &banner.url])
+                    .spawn();
+            }
+            return;
+        }
+        if dismiss {
+            self.ignored_version = Some(banner.version);
+            self.persist_prefs();
+            return;
+        }
+        self.update_banner = Some(banner);
+    }
+
     fn step_theme_fade(&mut self, ctx: &egui::Context) {
         let target = if self.target_dark { 1.0_f32 } else { 0.0_f32 };
         if (self.theme_blend - target).abs() > 0.005 {
@@ -3899,6 +3991,7 @@ impl eframe::App for FileRskApp {
         self.drain_events();
         self.handle_shortcuts(ui.ctx());
 
+        self.draw_update_banner(ui);
         self.draw_top(ui);
         self.draw_status(ui);
         if self.show_queue {
