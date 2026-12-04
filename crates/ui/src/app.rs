@@ -284,7 +284,6 @@ pub struct FileRskApp {
     local_card_rect: Option<egui::Rect>,
     remote_card_rect: Option<egui::Rect>,
     last_pointer_pos: Option<egui::Pos2>,
-    pending_edits: Vec<PendingEdit>,
     next_edit_id: u64,
     edit_watcher: EditWatcher,
     active: PaneKind,
@@ -372,7 +371,6 @@ impl FileRskApp {
             local_card_rect: None,
             remote_card_rect: None,
             last_pointer_pos: None,
-            pending_edits: Vec::new(),
             next_edit_id: 1,
             edit_watcher: EditWatcher::new(Arc::clone(&repaint)),
             active: PaneKind::Local,
@@ -431,7 +429,6 @@ impl FileRskApp {
                     self.remote.model.clear_selection();
                     self.remote.path = RemotePath::root();
                     self.remote.loading = false;
-                    self.pending_edits.clear();
                     self.edit_watcher.clear();
                     tr(self.lang, "Desconectado", "Disconnected").clone_into(&mut self.status);
                 }
@@ -443,10 +440,11 @@ impl FileRskApp {
                     self.remote.model.set_entries(entries);
                     self.remote.loading = false;
                 }
-                Event::LocalChanged => {
-                    self.reload_local();
-                    self.process_pending_edits();
-                }
+                Event::LocalChanged => self.reload_local(),
+                Event::EditReady {
+                    local_path,
+                    remote_dir,
+                } => self.open_downloaded_for_edit(&local_path, remote_dir),
                 Event::Queue(rows) => self.queue = rows,
                 Event::Progress {
                     item_id,
@@ -800,53 +798,38 @@ impl FileRskApp {
             return;
         }
         let local_path = temp_dir.join(&name);
-        let remote_dir = entry.path.parent();
-        self.pending_edits.push(PendingEdit {
-            local_path,
-            remote_dir,
-        });
         self.status = match self.lang {
             Lang::PtBr => format!("Baixando {name} para edição…"),
             Lang::En => format!("Downloading {name} for editing…"),
         };
-        self.handle.send(Command::Download {
-            remote: vec![entry.path.clone()],
-            local_dir: temp_dir,
+        self.handle.send(Command::DownloadForEdit {
+            remote: entry.path.clone(),
+            local_path,
         });
     }
 
-    fn process_pending_edits(&mut self) {
-        let mut remaining = Vec::with_capacity(self.pending_edits.len());
-        let pending = std::mem::take(&mut self.pending_edits);
-        for item in pending {
-            if item.local_path.exists() {
-                if let Err(error) = open_with_system(&item.local_path) {
-                    self.error = Some(error);
-                } else {
-                    let mtime = std::fs::metadata(&item.local_path)
-                        .and_then(|m| m.modified())
-                        .ok();
-                    self.edit_watcher.watch(WatchedEdit {
-                        local_path: item.local_path.clone(),
-                        remote_dir: item.remote_dir,
-                        last_mtime: mtime,
-                    });
-                    let name = item
-                        .local_path
-                        .file_name()
-                        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-                    self.status = match self.lang {
-                        Lang::PtBr => {
-                            format!("Editando {name} — alterações salvas serão reenviadas")
-                        }
-                        Lang::En => format!("Editing {name} — saved changes will auto-upload"),
-                    };
-                }
-            } else {
-                remaining.push(item);
-            }
+    fn open_downloaded_for_edit(&mut self, local_path: &Path, remote_dir: RemotePath) {
+        if let Err(error) = open_with_system(local_path) {
+            self.error = Some(error);
+            return;
         }
-        self.pending_edits = remaining;
+        let mtime = std::fs::metadata(local_path)
+            .and_then(|m| m.modified())
+            .ok();
+        self.edit_watcher.watch(WatchedEdit {
+            local_path: local_path.to_path_buf(),
+            remote_dir,
+            last_mtime: mtime,
+        });
+        let name = local_path
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        self.status = match self.lang {
+            Lang::PtBr => {
+                format!("Editando {name} — alterações salvas serão reenviadas")
+            }
+            Lang::En => format!("Editing {name} — saved changes will auto-upload"),
+        };
     }
 
     fn poll_edit_watcher(&mut self) {
@@ -1818,7 +1801,9 @@ impl FileRskApp {
             .open(&mut open)
             .pivot(egui::Align2::CENTER_CENTER)
             .default_pos(ui.ctx().content_rect().center())
-            .default_size([720.0, 400.0])
+            .collapsible(false)
+            .resizable(false)
+            .default_width(680.0)
             .show(ui.ctx(), |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
@@ -3798,8 +3783,20 @@ impl FileRskApp {
         if pointer_pos.is_some() {
             self.last_pointer_pos = pointer_pos;
         }
-        let effective_pos = pointer_pos.or(self.last_pointer_pos);
         let hovered_os = ctx.input(|i| !i.raw.hovered_files.is_empty());
+        let dropped: Vec<PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|file| file.path().to_path_buf())
+                .collect()
+        });
+        let os_pos = if hovered_os || !dropped.is_empty() {
+            win_cursor::cursor_pos_in_viewport(ctx)
+        } else {
+            None
+        };
+        let effective_pos = os_pos.or(pointer_pos).or(self.last_pointer_pos);
 
         if self.drag_payload.is_some() || hovered_os {
             self.paint_drop_target_border(ctx, effective_pos, hovered_os);
@@ -3812,19 +3809,12 @@ impl FileRskApp {
             let released = ctx.input(|i| i.pointer.any_released());
             if released {
                 self.drag_payload = None;
-                if let Some(pos) = effective_pos {
+                if let Some(pos) = pointer_pos.or(self.last_pointer_pos) {
                     self.complete_internal_drop(pos, payload);
                 }
             }
         }
 
-        let dropped: Vec<PathBuf> = ctx.input(|i| {
-            i.raw
-                .dropped_files
-                .iter()
-                .map(|file| file.path().to_path_buf())
-                .collect()
-        });
         if !dropped.is_empty() {
             self.complete_os_drop(effective_pos, dropped);
         }
@@ -4769,9 +4759,30 @@ fn state_label(lang: Lang, state: TransferState) -> &'static str {
     }
 }
 
-struct PendingEdit {
-    local_path: PathBuf,
-    remote_dir: RemotePath,
+#[expect(
+    unsafe_code,
+    reason = "GetCursorPos é necessário porque o winit não emite CursorMoved durante OLE drag-and-drop do Windows Explorer"
+)]
+mod win_cursor {
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
+
+    pub fn cursor_pos_in_viewport(ctx: &eframe::egui::Context) -> Option<eframe::egui::Pos2> {
+        let inner_rect = ctx.input(|i| i.viewport().inner_rect)?;
+        let ppp = ctx.pixels_per_point();
+        if ppp <= 0.0 {
+            return None;
+        }
+        let mut pt = POINT { x: 0, y: 0 };
+        // SAFETY: `pt` é uma variável local válida na stack passada como ponteiro mutável para GetCursorPos.
+        let ok = unsafe { GetCursorPos(&raw mut pt) };
+        if ok == 0 {
+            return None;
+        }
+        let x = pt.x as f32 / ppp - inner_rect.min.x;
+        let y = pt.y as f32 / ppp - inner_rect.min.y;
+        Some(eframe::egui::pos2(x, y))
+    }
 }
 
 #[derive(Clone)]

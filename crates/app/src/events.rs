@@ -38,6 +38,10 @@ pub enum Command {
         remote: Vec<RemotePath>,
         local_dir: PathBuf,
     },
+    DownloadForEdit {
+        remote: RemotePath,
+        local_path: PathBuf,
+    },
     Upload {
         local: Vec<PathBuf>,
         remote_dir: RemotePath,
@@ -78,6 +82,10 @@ pub enum Event {
         entries: Vec<Entry>,
     },
     LocalChanged,
+    EditReady {
+        local_path: PathBuf,
+        remote_dir: RemotePath,
+    },
     Queue(Vec<QueueRow>),
     Progress {
         item_id: ItemId,

@@ -46,6 +46,7 @@ keyring = { version = "3.6", features = ["windows-native"] }
 natord = "1.0"
 jiff = { version = "1.1", default-features = false, features = ["std", "tz-system"] }
 winresource = "0.1"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

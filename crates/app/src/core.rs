@@ -248,6 +248,9 @@ impl Core {
             Command::DeleteRemote { items } => self.delete_remote(items).await,
             Command::Chmod { path, mode } => self.chmod_remote(path, mode).await,
             Command::Download { remote, local_dir } => self.enqueue_downloads(remote, &local_dir),
+            Command::DownloadForEdit { remote, local_path } => {
+                self.download_for_edit(remote, local_path).await;
+            }
             Command::Upload { local, remote_dir } => self.enqueue_uploads(local, &remote_dir),
             Command::Cancel(id) => {
                 self.engine.cancel(id, false);
@@ -529,6 +532,31 @@ impl Core {
             Err(error) => {
                 self.emit(Event::Error(format!(
                     "falha ao alterar permissões de {path}: {error}"
+                )));
+            }
+        }
+    }
+
+    async fn download_for_edit(&mut self, remote: RemotePath, local_path: PathBuf) {
+        let Some(browser) = self.browser.as_mut() else {
+            self.emit(Event::Error("não conectado".to_owned()));
+            return;
+        };
+        let cancel = tokio_util::sync::CancellationToken::new();
+        match browser
+            .session
+            .download(&remote, &local_path, 0, &cancel, |_| {})
+            .await
+        {
+            Ok(_) => {
+                self.emit(Event::EditReady {
+                    local_path,
+                    remote_dir: remote.parent(),
+                });
+            }
+            Err(error) => {
+                self.emit(Event::Error(format!(
+                    "falha ao baixar para edição: {error}"
                 )));
             }
         }
