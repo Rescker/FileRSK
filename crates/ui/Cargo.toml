@@ -20,4 +20,6 @@ egui-phosphor.workspace = true
 file_icon_provider.workspace = true
 natord.workspace = true
 tracing.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
 windows-sys.workspace = true

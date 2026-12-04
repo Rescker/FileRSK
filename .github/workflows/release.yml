@@ -19,7 +19,7 @@ env:
   RUSTUP_TOOLCHAIN: stable
 
 jobs:
-  release:
+  build-windows:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -62,24 +62,72 @@ jobs:
           }
           & $iscc "/DMyAppVersion=$ver" "installer\filersk.iss"
 
-      - name: Gerar checksums SHA-256
-        shell: pwsh
+      - name: Enviar artefatos Windows
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: |
+            target/release/filersk.exe
+            installer/output/FileRSK-Setup-*.exe
+          retention-days: 1
+
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Instalar dependências de sistema (GTK/X11/Wayland)
         run: |
-          $files = @(
-            (Get-Item target/release/filersk.exe),
-            (Get-Item installer/output/FileRSK-Setup-*.exe)
-          )
-          $lines = foreach ($f in $files) {
-            $hash = (Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLower()
-            "$hash  $($f.Name)"
-          }
-          $lines | Out-File -FilePath SHA256SUMS.txt -Encoding utf8
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libgtk-3-dev libxcb-render0-dev libxcb-shape0-dev \
+            libxcb-xfixes0-dev libxkbcommon-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy,rustfmt
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Formatação
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Testes
+        run: cargo test --workspace
+
+      - name: Build release
+        run: cargo build --release
+
+      - name: Empacotar tarball Linux
+        run: tar -C target/release -czf filersk-linux-x86_64.tar.gz filersk
+
+      - name: Enviar artefatos Linux
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: filersk-linux-x86_64.tar.gz
+          retention-days: 1
+
+  publish:
+    needs: [build-windows, build-linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Gerar checksums SHA-256
+        working-directory: dist
+        run: sha256sum FileRSK-Setup-*.exe filersk.exe filersk-linux-x86_64.tar.gz > SHA256SUMS.txt
 
       - name: Publicar GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
-          files: |
-            installer/output/FileRSK-Setup-*.exe
-            target/release/filersk.exe
-            SHA256SUMS.txt
+          files: dist/*

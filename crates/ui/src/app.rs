@@ -4847,6 +4847,7 @@ fn state_label(lang: Lang, state: TransferState) -> &'static str {
     }
 }
 
+#[cfg(target_os = "windows")]
 #[expect(
     unsafe_code,
     reason = "GetCursorPos é necessário porque o winit não emite CursorMoved durante OLE drag-and-drop do Windows Explorer"
@@ -4870,6 +4871,15 @@ mod win_cursor {
         let x = pt.x as f32 / ppp - inner_rect.min.x;
         let y = pt.y as f32 / ppp - inner_rect.min.y;
         Some(eframe::egui::pos2(x, y))
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+mod win_cursor {
+    pub const fn cursor_pos_in_viewport(
+        _ctx: &eframe::egui::Context,
+    ) -> Option<eframe::egui::Pos2> {
+        None
     }
 }
 
@@ -4946,7 +4956,14 @@ impl EditWatcher {
 }
 
 fn open_with_system(path: &Path) -> Result<(), String> {
-    std::process::Command::new("explorer.exe")
+    #[cfg(target_os = "windows")]
+    let program = "explorer.exe";
+    #[cfg(target_os = "linux")]
+    let program = "xdg-open";
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    let program = "open";
+
+    std::process::Command::new(program)
         .arg(path)
         .spawn()
         .map(|_| ())

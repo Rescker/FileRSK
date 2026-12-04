@@ -27,12 +27,16 @@ pub struct AppPaths {
 }
 
 impl AppPaths {
-    /// Resolve os diretórios padrão em `%LOCALAPPDATA%\FileRSK`.
+    /// Resolve os diretórios padrão em `%LOCALAPPDATA%\FileRSK` (Windows) ou `$XDG_DATA_HOME/FileRSK` (Linux).
     #[must_use]
     pub fn resolve() -> Self {
         let base = std::env::var_os("LOCALAPPDATA")
+            .or_else(|| std::env::var_os("XDG_DATA_HOME"))
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("APPDATA").map(PathBuf::from))
+            .or_else(|| {
+                std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local").join("share"))
+            })
             .unwrap_or_else(|| PathBuf::from("."));
         let data_dir = base.join("FileRSK");
         let log_dir = data_dir.join("logs");

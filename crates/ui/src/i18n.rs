@@ -60,8 +60,10 @@ impl Default for UiPrefs {
 #[must_use]
 pub fn prefs_path() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA")
+        .or_else(|| std::env::var_os("XDG_CONFIG_HOME"))
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("APPDATA").map(PathBuf::from))
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
         .unwrap_or_else(|| PathBuf::from("."));
     base.join("FileRSK").join("prefs.ini")
 }
@@ -128,7 +130,10 @@ pub fn save_prefs(prefs: &UiPrefs) {
 /// Resolve a Área de Trabalho do usuário para abrir o painel local por padrão.
 #[must_use]
 pub fn default_local_dir() -> PathBuf {
-    if let Some(profile) = std::env::var_os("USERPROFILE").map(PathBuf::from) {
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from);
+    if let Some(profile) = home {
         let desktop = profile.join("Desktop");
         if desktop.is_dir() {
             return desktop;
