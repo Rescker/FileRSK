@@ -57,6 +57,51 @@ pub fn icon_button(ui: &mut egui::Ui, theme: Theme, glyph: &str, tooltip: &str) 
     response.on_hover_text(tooltip)
 }
 
+/// Botão de controle da janela (minimizar, maximizar/restaurar, fechar) integrado ao cabeçalho.
+pub fn window_control_button(
+    ui: &mut egui::Ui,
+    theme: Theme,
+    glyph: &str,
+    tooltip: &str,
+    is_close: bool,
+) -> Response {
+    let size = vec2(30.0, 26.0);
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let hovered = response.hovered();
+        let bg = if hovered {
+            if is_close {
+                theme.error()
+            } else {
+                theme.bg_hover()
+            }
+        } else {
+            Color32::TRANSPARENT
+        };
+        let fg = if hovered {
+            if is_close {
+                theme.on_accent()
+            } else {
+                theme.fg_primary()
+            }
+        } else {
+            theme.fg_muted()
+        };
+        if bg != Color32::TRANSPARENT {
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(Theme::RADIUS_CONTROL), bg);
+        }
+        let galley =
+            ui.painter()
+                .layout_no_wrap(glyph.to_owned(), egui::FontId::proportional(14.0), fg);
+        let text_pos = rect.center() - galley.size() * 0.5;
+        ui.painter().galley(text_pos, galley, fg);
+    }
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tooltip)
+}
+
 /// Cartão de painel com geometria exata: o fundo é pintado no retângulo informado e o
 /// conteúdo fica recortado nele, então dois cartões lado a lado têm sempre a mesma altura.
 ///

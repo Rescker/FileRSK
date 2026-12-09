@@ -41,7 +41,8 @@ fn main() -> eframe::Result {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([960.0, 600.0])
-            .with_title(concat!("FileRSK v", env!("CARGO_PKG_VERSION")))
+            .with_decorations(false)
+            .with_title("FileRSK")
             .with_icon(filersk_ui::assets::window_icon()),
         ..Default::default()
     };

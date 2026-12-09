@@ -1168,7 +1168,7 @@ impl FileRskApp {
         }
     }
 
-    fn draw_top(&mut self, ui: &mut egui::Ui) {
+    fn draw_top(&mut self, ui: &mut egui::Ui, is_maximized: bool) {
         let theme = self.theme;
         egui::Panel::top("top")
             .frame(
@@ -1177,6 +1177,18 @@ impl FileRskApp {
                     .inner_margin(Margin::symmetric(Theme::MARGIN_I8, 8)),
             )
             .show(ui, |ui| {
+                // Zona de arraste e duplo clique registrada antes dos botões para que os
+                // controles do cabeçalho mantenham prioridade no hit-test do egui.
+                let title_bar_rect = egui::Rect::from_min_size(
+                    ui.cursor().min,
+                    egui::vec2(ui.available_width(), assets::logo_size().y),
+                );
+                let title_bar_resp = ui.interact(
+                    title_bar_rect,
+                    ui.scope_id().with("window_title_bar"),
+                    Sense::click_and_drag(),
+                );
+
                 ui.horizontal(|ui| {
                     let logo = if self.theme.dark {
                         &self.logo_dark
@@ -1197,6 +1209,12 @@ impl FileRskApp {
                     ui.label(RichText::new(label).size(12.0).color(theme.fg_muted()));
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        self.draw_window_controls(ui, is_maximized);
+
+                        ui.add_space(4.0);
+                        ui.separator();
+                        ui.add_space(4.0);
+
                         if widgets::icon_button(
                             ui,
                             theme,
@@ -1239,6 +1257,15 @@ impl FileRskApp {
                         self.recent_menu(ui);
                     });
                 });
+
+                if title_bar_resp.drag_started_by(egui::PointerButton::Primary) {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                }
+                if title_bar_resp.double_clicked_by(egui::PointerButton::Primary) {
+                    ui.ctx()
+                        .send_viewport_cmd(egui::ViewportCommand::Maximized(!is_maximized));
+                }
+
                 ui.add_space(6.0);
                 if self.connected.is_some() {
                     self.draw_connected_bar(ui);
@@ -1246,6 +1273,42 @@ impl FileRskApp {
                     self.draw_connect_form(ui);
                 }
             });
+    }
+
+    fn draw_window_controls(&self, ui: &mut egui::Ui, is_maximized: bool) {
+        let theme = self.theme;
+        if widgets::window_control_button(
+            ui,
+            theme,
+            crate::icons::X,
+            tr(self.lang, "Fechar", "Close"),
+            true,
+        )
+        .clicked()
+        {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        let (max_icon, max_tip) = if is_maximized {
+            (crate::icons::COPY, tr(self.lang, "Restaurar", "Restore"))
+        } else {
+            (crate::icons::SQUARE, tr(self.lang, "Maximizar", "Maximize"))
+        };
+        if widgets::window_control_button(ui, theme, max_icon, max_tip, false).clicked() {
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::Maximized(!is_maximized));
+        }
+        if widgets::window_control_button(
+            ui,
+            theme,
+            crate::icons::MINUS,
+            tr(self.lang, "Minimizar", "Minimize"),
+            false,
+        )
+        .clicked()
+        {
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+        }
     }
 
     fn draw_connect_form(&mut self, ui: &mut egui::Ui) {
@@ -4560,8 +4623,11 @@ impl eframe::App for FileRskApp {
         self.poll_edit_watcher();
         self.handle_shortcuts(ui.ctx());
 
+        let is_maximized = ui.ctx().input(|i| i.viewport().maximized.unwrap_or(false));
+        handle_window_resize(ui.ctx(), is_maximized);
+
+        self.draw_top(ui, is_maximized);
         self.draw_update_banner(ui);
-        self.draw_top(ui);
         self.draw_status(ui);
         if self.show_queue {
             self.draw_queue(ui);
@@ -4575,10 +4641,72 @@ impl eframe::App for FileRskApp {
         self.draw_delete_dialog(ui);
         self.draw_properties_dialog(ui);
         self.draw_error(ui);
+
+        if !is_maximized {
+            let border_painter = ui.ctx().layer_painter(egui::LayerId::new(
+                egui::Order::Foreground,
+                ui.make_persistent_id("window_border"),
+            ));
+            border_painter.rect_stroke(
+                ui.ctx().content_rect(),
+                CornerRadius::ZERO,
+                Stroke::new(1.0, self.theme.border()),
+                egui::StrokeKind::Inside,
+            );
+        }
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.handle.shutdown();
+    }
+}
+
+/// Redimensionamento pelas bordas para janela sem decorações nativas.
+fn handle_window_resize(ctx: &egui::Context, is_maximized: bool) {
+    const BORDER: f32 = 5.0;
+    if is_maximized || ctx.egui_is_using_pointer() {
+        return;
+    }
+    let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) else {
+        return;
+    };
+    let rect = ctx.content_rect();
+    let left = pos.x - rect.left() <= BORDER;
+    let right = rect.right() - pos.x <= BORDER;
+    let top = pos.y - rect.top() <= BORDER;
+    let bottom = rect.bottom() - pos.y <= BORDER;
+
+    let dir = match (left, right, top, bottom) {
+        (true, _, true, _) => Some(egui::ResizeDirection::NorthWest),
+        (_, true, true, _) => Some(egui::ResizeDirection::NorthEast),
+        (true, _, _, true) => Some(egui::ResizeDirection::SouthWest),
+        (_, true, _, true) => Some(egui::ResizeDirection::SouthEast),
+        (true, _, _, _) => Some(egui::ResizeDirection::West),
+        (_, true, _, _) => Some(egui::ResizeDirection::East),
+        (_, _, true, _) => Some(egui::ResizeDirection::North),
+        (_, _, _, true) => Some(egui::ResizeDirection::South),
+        _ => None,
+    };
+
+    if let Some(dir) = dir {
+        let cursor = match dir {
+            egui::ResizeDirection::North | egui::ResizeDirection::South => {
+                egui::CursorIcon::ResizeVertical
+            }
+            egui::ResizeDirection::East | egui::ResizeDirection::West => {
+                egui::CursorIcon::ResizeHorizontal
+            }
+            egui::ResizeDirection::NorthWest | egui::ResizeDirection::SouthEast => {
+                egui::CursorIcon::ResizeNwSe
+            }
+            egui::ResizeDirection::NorthEast | egui::ResizeDirection::SouthWest => {
+                egui::CursorIcon::ResizeNeSw
+            }
+        };
+        ctx.set_cursor_icon(cursor);
+        if ctx.input(|i| i.pointer.primary_pressed()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(dir));
+        }
     }
 }
 
